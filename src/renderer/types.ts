@@ -1,0 +1,44 @@
+export type Mode = "standard" | "private" | "tor" | "vpn"
+
+export interface TabState {
+  id: string; url: string; title: string; favicon: string; loading: boolean
+  canBack: boolean; canForward: boolean; pinned: boolean; muted: boolean
+  audible: boolean; mode: Mode; workspaceId: string; hibernated: boolean
+  blocked: number; zoom: number; createdAt: number; lastActiveAt: number
+}
+export interface Workspace { id: string; name: string; color: string }
+export interface Bookmark { id: string; title: string; url: string; favicon: string; createdAt: number }
+export interface HistoryItem { id: string; title: string; url: string; favicon: string; visitedAt: number }
+export interface DownloadState {
+  id: string; filename: string; url: string; path: string
+  received: number; total: number; state: string; startedAt: number
+}
+export interface Settings {
+  searchEngine: "duckduckgo" | "google" | "brave" | "bing"
+  homepage: string; accent: string; theme: "black" | "white"; density: "comfortable" | "compact"
+  verticalTabs: boolean; bookmarksBar: boolean; shield: boolean
+  httpsUpgrade: boolean; blockThirdPartyCookies: boolean; memorySaver: boolean
+  torHost: string; torPort: number
+  vpnType: "socks5" | "http" | "https"; vpnHost: string; vpnPort: number; vpnMode: "free" | "custom"; uiVersion: number
+  restoreSession: boolean
+}
+export interface BrowserState {
+  tabs: TabState[]; activeTabId: string; splitTabId: string | null
+  workspaces: Workspace[]; activeWorkspaceId: string
+  bookmarks: Bookmark[]; history: HistoryItem[]; downloads: DownloadState[]
+  settings: Settings; torStatus: "unknown" | "starting" | "online" | "offline"; torBootstrap: number; torDetail: string
+  vpnStatus: "unconfigured" | "starting" | "online" | "offline"; vpnDetail: string
+  adblockReady: boolean; aiOpen: boolean
+  notice: string; reader: { title: string; text: string; url: string } | null
+  platform: string; version: string
+}
+
+declare global {
+  interface Window {
+    aether: {
+      invoke: (action: string, payload?: unknown) => Promise<any>
+      onState: (callback: (state: BrowserState) => void) => () => void
+      onUiCommand: (callback: (command: string) => void) => () => void
+    }
+  }
+}

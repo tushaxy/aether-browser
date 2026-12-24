@@ -1,0 +1,12 @@
+node_modules/
+dist/
+release/
+release-win*/
+*.log
+# Bundled binaries are fetched by scripts/fetch-vendor.ps1 (too large for Git)
+vendor/tor-win32-x64/tor/*.exe
+vendor/tor-win32-x64/tor/pluggable_transports/*.exe
+vendor/singbox-win32-x64/*.exe
+vendor/singbox-linux-x64/
+
+vendor/

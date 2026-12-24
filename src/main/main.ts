@@ -1,0 +1,1220 @@
+import {
+  app,
+  BrowserWindow,
+  WebContentsView,
+  ipcMain,
+  session,
+  shell,
+  dialog,
+  clipboard,
+  Menu,
+  nativeImage,
+  type DownloadItem as ElectronDownloadItem,
+  type Session,
+  type WebContents,
+} from "electron"
+import * as fs from "fs"
+import * as net from "net"
+import * as path from "path"
+import { randomUUID, generateKeyPairSync } from "crypto"
+import { ElectronBlocker, Request as AdblockRequest } from "@ghostery/adblocker-electron"
+import { spawn, type ChildProcess } from "child_process"
+
+type Mode = "standard" | "private" | "tor" | "vpn"
+type SearchEngine = "duckduckgo" | "google" | "brave" | "bing"
+
+interface TabState {
+  id: string
+  url: string
+  title: string
+  favicon: string
+  loading: boolean
+  canBack: boolean
+  canForward: boolean
+  pinned: boolean
+  muted: boolean
+  audible: boolean
+  mode: Mode
+  workspaceId: string
+  hibernated: boolean
+  blocked: number
+  zoom: number
+  createdAt: number
+  lastActiveAt: number
+}
+
+interface Workspace { id: string; name: string; color: string }
+interface Bookmark { id: string; title: string; url: string; favicon: string; createdAt: number }
+interface HistoryItem { id: string; title: string; url: string; favicon: string; visitedAt: number }
+interface DownloadState {
+  id: string; filename: string; url: string; path: string
+  received: number; total: number; state: string; startedAt: number
+}
+interface Settings {
+  searchEngine: SearchEngine
+  homepage: string
+  accent: string
+  theme: "black" | "white"
+  density: "comfortable" | "compact"
+  verticalTabs: boolean
+  bookmarksBar: boolean
+  shield: boolean
+  httpsUpgrade: boolean
+  blockThirdPartyCookies: boolean
+  memorySaver: boolean
+  torHost: string
+  torPort: number
+  vpnType: "socks5" | "http" | "https"
+  vpnHost: string
+  vpnPort: number
+  vpnMode: "free" | "custom"
+  uiVersion: number
+  restoreSession: boolean
+}
+
+const DEFAULT_SETTINGS: Settings = {
+  searchEngine: "duckduckgo",
+  homepage: "aether://newtab",
+  accent: "#ffffff",
+  theme: "black",
+  density: "comfortable",
+  verticalTabs: false,
+  bookmarksBar: false,
+  shield: true,
+  httpsUpgrade: true,
+  blockThirdPartyCookies: true,
+  memorySaver: true,
+  torHost: "127.0.0.1",
+  torPort: 9050,
+  vpnType: "socks5",
+  vpnHost: "",
+  vpnPort: 1080,
+  vpnMode: "free",
+  uiVersion: 2,
+  restoreSession: true,
+}
+
+const SEARCH_URLS: Record<SearchEngine, string> = {
+  duckduckgo: "https://duckduckgo.com/?q=",
+  google: "https://www.google.com/search?q=",
+  brave: "https://search.brave.com/search?q=",
+  bing: "https://www.bing.com/search?q=",
+}
+
+const TRACKER_HOSTS = [
+  "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+  "google-analytics.com", "googletagmanager.com", "facebook.net",
+  "connect.facebook.net", "analytics.twitter.com", "ads.twitter.com",
+  "amazon-adsystem.com", "adnxs.com", "criteo.com", "criteo.net",
+  "taboola.com", "outbrain.com", "scorecardresearch.com", "quantserve.com",
+  "hotjar.com", "mixpanel.com", "segment.com", "segment.io", "amplitude.com",
+  "fullstory.com", "clarity.ms", "bat.bing.com", "ads.linkedin.com",
+  "snap.licdn.com", "analytics.tiktok.com", "ads.yahoo.com", "moatads.com",
+  "adsrvr.org", "rubiconproject.com", "pubmatic.com", "openx.net",
+  "casalemedia.com", "smartadserver.com", "yieldmo.com", "sharethrough.com",
+]
+
+let win: BrowserWindow | null = null
+let tabs: TabState[] = []
+let activeTabId = ""
+let splitTabId: string | null = null
+let workspaces: Workspace[] = [{ id: "personal", name: "Personal", color: "#737373" }]
+let activeWorkspaceId = "personal"
+let bookmarks: Bookmark[] = []
+let history: HistoryItem[] = []
+let downloads: DownloadState[] = []
+let settings: Settings = { ...DEFAULT_SETTINGS }
+let closedTabs: TabState[] = []
+let torStatus: "unknown" | "starting" | "online" | "offline" = "unknown"
+let torBootstrap = 0
+let torProcess: ChildProcess | null = null
+const BUNDLED_TOR_PORT = 19050
+let vpnStatus: "unconfigured" | "starting" | "online" | "offline" = "offline"
+let vpnDetail = "Free VPN (Cloudflare WARP) starts on first use"
+let torDetail = ""
+let torUseBridges = false
+let torStartedAt = 0
+let warpProcess: ChildProcess | null = null
+const WARP_SOCKS_PORT = 19081
+let adblocker: ElectronBlocker | null = null
+let adblockReady = false
+let aiOpen = false
+let aiView: WebContentsView | null = null
+let notice = ""
+let reader: { title: string; text: string; url: string } | null = null
+let layout = { top: 104, left: 244, right: 0, bottom: 0, overlay: false }
+
+const views = new Map<string, WebContentsView>()
+const configuredSessions = new Set<string>()
+const downloadItems = new Map<string, ElectronDownloadItem>()
+let broadcastTimer: NodeJS.Timeout | null = null
+let saveTimer: NodeJS.Timeout | null = null
+
+function storePath() { return path.join(app.getPath("userData"), "aether-store.json") }
+
+function loadStore() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(storePath(), "utf8"))
+    settings = { ...DEFAULT_SETTINGS, ...(raw.settings || {}) }
+    if ((raw.settings?.uiVersion ?? 1) < 2) { settings.verticalTabs = false; settings.uiVersion = 2 }
+    bookmarks = raw.bookmarks || []
+    history = raw.history || []
+    downloads = raw.downloads || []
+    workspaces = raw.workspaces?.length ? raw.workspaces : workspaces
+    activeWorkspaceId = raw.activeWorkspaceId || "personal"
+    if (settings.restoreSession && Array.isArray(raw.sessionTabs) && raw.sessionTabs.length) {
+      tabs = raw.sessionTabs.map((t: TabState) => ({ ...t, loading: false, hibernated: true, audible: false }))
+      activeTabId = tabs.find((t) => t.id === raw.activeTabId)?.id || tabs[0].id
+    }
+  } catch { /* first run */ }
+  if (process.env.AETHER_THEME === "white" || process.env.AETHER_THEME === "black") {
+    settings.theme = process.env.AETHER_THEME
+    settings.accent = settings.theme === "white" ? "#111111" : "#ffffff"
+  }
+  if (!tabs.length) {
+    const tab = makeTab(settings.homepage, "standard", activeWorkspaceId)
+    tabs = [tab]
+    activeTabId = tab.id
+  }
+}
+
+function saveStore() {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    try {
+      fs.mkdirSync(path.dirname(storePath()), { recursive: true })
+      fs.writeFileSync(storePath(), JSON.stringify({
+        settings, bookmarks, history: history.slice(0, 2000),
+        downloads: downloads.slice(0, 200), workspaces, activeWorkspaceId,
+        sessionTabs: tabs.filter((t) => t.mode !== "private"),
+        activeTabId,
+      }, null, 2))
+    } catch { /* ignore */ }
+  }, 250)
+}
+
+function snapshot() {
+  return {
+    tabs, activeTabId, splitTabId, workspaces, activeWorkspaceId,
+    bookmarks, history: history.slice(0, 500), downloads, settings,
+    torStatus, torBootstrap, torDetail, vpnStatus, vpnDetail, adblockReady, aiOpen, notice, reader,
+    platform: process.platform,
+    version: app.getVersion(),
+  }
+}
+
+function broadcast() {
+  if (broadcastTimer) return
+  broadcastTimer = setTimeout(() => {
+    broadcastTimer = null
+    win?.webContents.send("aether:state", snapshot())
+    saveStore()
+  }, 30)
+}
+
+function makeTab(url: string, mode: Mode, workspaceId: string): TabState {
+  return {
+    id: randomUUID(), url, title: url === "aether://newtab" ? "New Tab" : url,
+    favicon: "", loading: false, canBack: false, canForward: false,
+    pinned: false, muted: false, audible: false, mode, workspaceId,
+    hibernated: false, blocked: 0, zoom: 1, createdAt: Date.now(), lastActiveAt: Date.now(),
+  }
+}
+
+function partitionFor(mode: Mode) {
+  if (mode === "private") return "aether-private"
+  return `persist:aether-${mode}`
+}
+
+function proxyConfigFor(mode: Mode): Electron.ProxyConfig {
+  if (mode === "tor") { const ep = bundledTorPath() ? { host: "127.0.0.1", port: BUNDLED_TOR_PORT } : { host: settings.torHost, port: settings.torPort }; return { mode: "fixed_servers", proxyRules: `socks5://${ep.host}:${ep.port}` } }
+  if (mode === "vpn") {
+    if (settings.vpnMode === "custom" && settings.vpnHost) {
+      return { mode: "fixed_servers", proxyRules: `${settings.vpnType}://${settings.vpnHost}:${settings.vpnPort}`, proxyBypassRules: "<-loopback>" }
+    }
+    // Free VPN: local sing-box WireGuard tunnel to Cloudflare WARP. Fail closed.
+    return { mode: "fixed_servers", proxyRules: `socks5://127.0.0.1:${WARP_SOCKS_PORT}`, proxyBypassRules: "<-loopback>" }
+  }
+  // Standard/Private respect the operating-system proxy/VPN configuration.
+  return { mode: "system" }
+}
+
+async function configureSession(mode: Mode): Promise<Session> {
+  const partition = partitionFor(mode)
+  const ses = session.fromPartition(partition)
+  await ses.setProxy(proxyConfigFor(mode))
+  if (configuredSessions.has(partition)) return ses
+  configuredSessions.add(partition)
+
+  const ua = ses.getUserAgent().replace(/Electron\/[\d.]+ /, "").replace(/aether-browser\/[\d.]+ /, "")
+  ses.setUserAgent(ua)
+
+  ses.setPermissionRequestHandler((_wc, permission, callback) => {
+    // Deny sensitive permissions by default; media/fullscreen are allowed only
+    // after explicit in-page user gestures in Chromium itself.
+    callback(["fullscreen", "pointerLock"].includes(permission))
+  })
+  ses.setPermissionCheckHandler((_wc, permission) => ["fullscreen", "pointerLock"].includes(permission))
+
+  ses.webRequest.onBeforeRequest((details, callback) => {
+    let url: URL
+    try { url = new URL(details.url) } catch { callback({}); return }
+    if (settings.httpsUpgrade && url.protocol === "http:" &&
+        !["localhost", "127.0.0.1", "::1"].includes(url.hostname) &&
+        !url.hostname.endsWith(".onion")) {
+      url.protocol = "https:"
+      callback({ redirectURL: url.toString() })
+      return
+    }
+    if (settings.shield && url.protocol.startsWith("http")) {
+      const tab = tabs.find((t) => views.get(t.id)?.webContents.id === details.webContentsId)
+      let blocked = TRACKER_HOSTS.some((h) => url.hostname === h || url.hostname.endsWith("." + h))
+      let redirect: string | undefined
+      if (!blocked && adblocker) {
+        try {
+          const req = AdblockRequest.fromRawDetails({
+            url: details.url, type: (details.resourceType || "other") as any,
+            sourceUrl: details.referrer || tab?.url || "", tabId: details.webContentsId || 0,
+          })
+          const result: any = adblocker.match(req)
+          if (result?.match) { blocked = true; redirect = result.redirect?.dataUrl }
+        } catch { /* engine not ready */ }
+      }
+      if (blocked) {
+        if (tab) { tab.blocked += 1; broadcast() }
+        callback(redirect ? { redirectURL: redirect } : { cancel: true })
+        return
+      }
+    }
+    callback({})
+  })
+
+  ses.on("will-download", (_event, item, webContents) => {
+    const id = randomUUID()
+    const filename = item.getFilename()
+    const savePath = path.join(app.getPath("downloads"), filename)
+    item.setSavePath(savePath)
+    downloadItems.set(id, item)
+    const entry: DownloadState = {
+      id, filename, url: item.getURL(), path: savePath,
+      received: 0, total: item.getTotalBytes(), state: "progressing", startedAt: Date.now(),
+    }
+    downloads = [entry, ...downloads]
+    notice = `Downloading ${filename}`
+    broadcast()
+    item.on("updated", () => {
+      entry.received = item.getReceivedBytes()
+      entry.total = item.getTotalBytes()
+      entry.state = item.isPaused() ? "paused" : "progressing"
+      broadcast()
+    })
+    item.once("done", (_e, state) => {
+      entry.state = state
+      entry.received = item.getReceivedBytes()
+      downloadItems.delete(id)
+      notice = state === "completed" ? `Downloaded ${filename}` : `Download ${state}: ${filename}`
+      broadcast()
+    })
+    void webContents
+  })
+  return ses
+}
+
+
+// ---- Brave-style Shields: EasyList + EasyPrivacy + uBlock + annoyances ----
+// Engine: Ghostery adblocker (uBlock Origin / EasyList compatible), cached
+// on disk and refreshed weekly. Network blocking + cosmetic hiding +
+// popup blocking + a YouTube in-stream ad skipper.
+async function initAdblocker() {
+  try {
+    const cachePath = path.join(app.getPath("userData"), "adblock-engine.bin")
+    try {
+      const stat = fs.statSync(cachePath)
+      if (Date.now() - stat.mtimeMs > 7 * 24 * 3600 * 1000) fs.unlinkSync(cachePath)
+    } catch { /* no cache yet */ }
+    adblocker = await ElectronBlocker.fromPrebuiltFull(fetch as any, {
+      path: cachePath,
+      read: fs.promises.readFile,
+      write: fs.promises.writeFile,
+    } as any)
+    adblockReady = true
+    console.log("AETHER_ADBLOCK_READY")
+    broadcast()
+  } catch {
+    adblockReady = false // built-in tracker list still applies
+  }
+}
+
+const YOUTUBE_AD_CSS = `
+  ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-banner-promo-renderer,
+  ytd-statement-banner-renderer, ytd-ad-slot-renderer, #masthead-ad,
+  .ytp-ad-overlay-container, .ytp-ad-text-overlay, .ytp-ad-image-overlay,
+  ytd-promoted-sparkles-web-renderer, ytd-promoted-video-renderer,
+  ytd-display-ad-renderer, ytd-compact-promoted-video-renderer,
+  tp-yt-paper-dialog:has(yt-mealbar-promo-renderer), ytd-mealbar-promo-renderer
+  { display: none !important; }`
+
+const YOUTUBE_AD_SKIPPER = `(() => {
+  if (window.__aetherAdSkipper) return; window.__aetherAdSkipper = true;
+  const tick = () => {
+    try {
+      const player = document.querySelector('.html5-video-player');
+      const video = document.querySelector('video');
+      const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+      if (skip) skip.click();
+      if (player && player.classList.contains('ad-showing') && video) {
+        video.muted = true;
+        if (isFinite(video.duration) && video.duration > 0) video.currentTime = video.duration;
+        video.playbackRate = 16;
+      }
+      document.querySelectorAll('.ytp-ad-overlay-close-button').forEach(b => b.click());
+    } catch (e) {}
+  };
+  setInterval(tick, 400); tick();
+})()`
+
+function injectCosmetics(tab: TabState, wc: WebContents) {
+  if (!settings.shield) return
+  const url = wc.getURL()
+  if (!/^https?:/.test(url)) return
+  try {
+    const u = new URL(url)
+    if (/(^|\.)youtube\.com$/.test(u.hostname) || u.hostname === "youtu.be") {
+      void wc.insertCSS(YOUTUBE_AD_CSS).catch(() => undefined)
+      void wc.executeJavaScript(YOUTUBE_AD_SKIPPER).catch(() => undefined)
+    }
+    if (adblocker) {
+      const parts = u.hostname.split(".")
+      const domain = parts.slice(-2).join(".")
+      const { styles } = adblocker.getCosmeticsFilters({
+        url, hostname: u.hostname, domain,
+        getBaseRules: true, getInjectionRules: true,
+        getExtendedRules: false, getRulesFromHostname: true,
+      } as any)
+      if (styles) void wc.insertCSS(styles).catch(() => undefined)
+    }
+  } catch { /* ignore */ }
+  void tab
+}
+
+function isAdUrl(url: string, sourceUrl: string): boolean {
+  try {
+    const u = new URL(url)
+    if (TRACKER_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith("." + h))) return true
+    if (adblocker) {
+      const req = AdblockRequest.fromRawDetails({ url, type: "popup" as any, sourceUrl, tabId: 0 })
+      return !!(adblocker.match(req) as any)?.match
+    }
+  } catch { /* ignore */ }
+  return false
+}
+
+function normalizeInput(input: string): string {
+  const value = input.trim()
+  if (!value) return "aether://newtab"
+  if (value === "aether://newtab" || value.startsWith("about:")) return value
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return value
+  if (/^[^\s]+\.[^\s]{2,}([/?#].*)?$/.test(value) || value.endsWith(".onion") || value.startsWith("localhost")) {
+    return (value.includes(".onion") ? "http://" : "https://") + value
+  }
+  return SEARCH_URLS[settings.searchEngine] + encodeURIComponent(value)
+}
+
+function syncTabFromWebContents(tab: TabState, wc: WebContents) {
+  tab.url = wc.getURL() || tab.url
+  tab.title = wc.getTitle() || tab.url
+  tab.loading = wc.isLoading()
+  tab.canBack = wc.navigationHistory.canGoBack()
+  tab.canForward = wc.navigationHistory.canGoForward()
+  tab.audible = wc.isCurrentlyAudible()
+  tab.zoom = wc.getZoomFactor()
+}
+
+async function ensureView(tab: TabState): Promise<WebContentsView> {
+  const existing = views.get(tab.id)
+  if (existing && !existing.webContents.isDestroyed()) return existing
+  const ses = await configureSession(tab.mode)
+  const view = new WebContentsView({
+    webPreferences: {
+      session: ses,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: true,
+      autoplayPolicy: "user-gesture-required",
+    },
+  })
+  views.set(tab.id, view)
+  tab.hibernated = false
+  const wc = view.webContents
+  wc.setAudioMuted(tab.muted)
+  wc.setZoomFactor(tab.zoom || 1)
+
+  const update = () => { syncTabFromWebContents(tab, wc); broadcast() }
+  wc.on("page-title-updated", update)
+  wc.on("page-favicon-updated", (_e, favicons) => { tab.favicon = favicons[0] || ""; broadcast() })
+  wc.on("did-start-loading", update)
+  wc.on("did-stop-loading", update)
+  wc.on("did-navigate", (_e, url) => {
+    update()
+    if (tab.mode !== "private" && /^https?:/.test(url)) {
+      history = [{ id: randomUUID(), title: tab.title, url, favicon: tab.favicon, visitedAt: Date.now() },
+        ...history.filter((h) => h.url !== url)].slice(0, 2000)
+      broadcast()
+    }
+  })
+  wc.on("did-navigate-in-page", update)
+  wc.on("dom-ready", () => injectCosmetics(tab, wc))
+  wc.on("did-finish-load", () => injectCosmetics(tab, wc))
+  wc.on("media-started-playing", update)
+  wc.on("media-paused", update)
+  wc.on("did-fail-load", (_e, code, description, validatedURL, isMainFrame) => {
+    if (isMainFrame && code !== -3) {
+      notice = tab.mode === "tor"
+        ? `Tor could not load this page (${description}). Is Tor running on ${settings.torHost}:${settings.torPort}?`
+        : `Could not load page: ${description}`
+      tab.url = validatedURL || tab.url
+      broadcast()
+    }
+  })
+  wc.on("render-process-gone", (_e, details) => {
+    notice = `Tab crashed (${details.reason}). Reload to recover.`
+    tab.hibernated = true
+    views.delete(tab.id)
+    layoutViews()
+    broadcast()
+  })
+  wc.setWindowOpenHandler(({ url, disposition, features }) => {
+    if (/^(mailto|tel|sms):/.test(url)) { void shell.openExternal(url); return { action: "deny" } }
+    if (!/^https?:/.test(url)) return { action: "deny" }
+    // Brave-style popup blocking: ad popups/popunders never open.
+    const popupLike = disposition === "new-window" || /width=|height=/.test(features || "")
+    if (settings.shield && isAdUrl(url, wc.getURL())) {
+      tab.blocked += 1
+      notice = "Shield blocked an ad popup"
+      broadcast()
+      return { action: "deny" }
+    }
+    if (settings.shield && popupLike && disposition === "new-window" && isAdUrl(url, wc.getURL())) {
+      return { action: "deny" }
+    }
+    void createTab(url, tab.mode, tab.workspaceId, true)
+    return { action: "deny" }
+  })
+  wc.on("will-navigate", (event, url) => {
+    if (/^(mailto|tel|sms):/.test(url)) { event.preventDefault(); void shell.openExternal(url) }
+  })
+  wc.on("context-menu", (_e, params) => {
+    const items: Electron.MenuItemConstructorOptions[] = []
+    if (params.linkURL) {
+      items.push(
+        { label: "Open Link in New Tab", click: () => void createTab(params.linkURL, tab.mode, tab.workspaceId, false) },
+        { label: "Copy Link Address", click: () => clipboard.writeText(params.linkURL) },
+        { type: "separator" },
+      )
+    }
+    if (params.mediaType === "image" && params.srcURL) {
+      items.push(
+        { label: "Open Image in New Tab", click: () => void createTab(params.srcURL, tab.mode, tab.workspaceId, true) },
+        { label: "Copy Image Address", click: () => clipboard.writeText(params.srcURL) },
+        { type: "separator" },
+      )
+    }
+    if (params.selectionText) items.push({ role: "copy" }, { type: "separator" })
+    items.push(
+      { label: "Back", enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() },
+      { label: "Forward", enabled: wc.navigationHistory.canGoForward(), click: () => wc.navigationHistory.goForward() },
+      { label: "Reload", click: () => wc.reload() },
+      { type: "separator" },
+      { label: "Save Page As…", click: () => void savePage(tab) },
+      { label: "Print…", click: () => wc.print() },
+      { label: "Inspect Element", click: () => wc.inspectElement(params.x, params.y) },
+    )
+    Menu.buildFromTemplate(items).popup({ window: win ?? undefined })
+  })
+  wc.on("before-input-event", (event, input) => {
+    if (handleShortcut(input)) event.preventDefault()
+  })
+
+  if (tab.url !== "aether://newtab") {
+    void wc.loadURL(tab.url).catch(() => undefined)
+  }
+  return view
+}
+
+function layoutViews() {
+  if (!win) return
+  const [width, height] = win.getContentSize()
+  const x = layout.left
+  const y = layout.top
+  const w = Math.max(0, width - layout.left - layout.right)
+  const h = Math.max(0, height - layout.top - layout.bottom)
+  const visibleIds = layout.overlay ? [] : [activeTabId, ...(splitTabId ? [splitTabId] : [])]
+  for (const [id, view] of views) {
+    const shouldShow = visibleIds.includes(id) && tabs.find((t) => t.id === id)?.url !== "aether://newtab"
+    if (shouldShow) {
+      if (!win.contentView.children.includes(view)) win.contentView.addChildView(view)
+    } else if (win.contentView.children.includes(view)) {
+      win.contentView.removeChildView(view)
+    }
+  }
+  if (aiView && win) {
+    if (aiOpen && !layout.overlay) {
+      if (!win.contentView.children.includes(aiView)) win.contentView.addChildView(aiView)
+      aiView.setBounds({ x: width - layout.right, y: layout.top + 128, width: layout.right, height: Math.max(0, height - layout.top - 128 - layout.bottom) })
+    } else if (win.contentView.children.includes(aiView)) {
+      win.contentView.removeChildView(aiView)
+    }
+  }
+  const active = views.get(activeTabId)
+  if (active && visibleIds.includes(activeTabId)) {
+    if (splitTabId && views.get(splitTabId)) {
+      const half = Math.floor((w - 8) / 2)
+      active.setBounds({ x, y, width: half, height: h })
+      views.get(splitTabId)!.setBounds({ x: x + half + 8, y, width: w - half - 8, height: h })
+    } else {
+      active.setBounds({ x, y, width: w, height: h })
+    }
+  }
+}
+
+async function activateTab(id: string) {
+  const tab = tabs.find((t) => t.id === id)
+  if (!tab) return
+  activeTabId = id
+  activeWorkspaceId = tab.workspaceId
+  tab.lastActiveAt = Date.now()
+  reader = null
+  await ensureView(tab)
+  if (splitTabId === id) splitTabId = null
+  layoutViews()
+  broadcast()
+  maybeHibernate()
+}
+
+async function createTab(input = "aether://newtab", mode: Mode = "standard", workspaceId = activeWorkspaceId, activate = true) {
+  const tab = makeTab(normalizeInput(input), mode, workspaceId)
+  tabs.push(tab)
+  if (activate) await activateTab(tab.id)
+  else { broadcast() }
+  return tab
+}
+
+function closeTab(id: string) {
+  const index = tabs.findIndex((t) => t.id === id)
+  if (index < 0) return
+  const [tab] = tabs.splice(index, 1)
+  if (tab.mode !== "private") closedTabs.unshift(tab)
+  const view = views.get(id)
+  if (view) {
+    win?.contentView.removeChildView(view)
+    if (!view.webContents.isDestroyed()) view.webContents.close()
+    views.delete(id)
+  }
+  if (splitTabId === id) splitTabId = null
+  if (!tabs.length) {
+    const fresh = makeTab("aether://newtab", "standard", activeWorkspaceId)
+    tabs = [fresh]
+    void activateTab(fresh.id)
+    return
+  }
+  if (activeTabId === id) {
+    const next = tabs[Math.min(index, tabs.length - 1)]
+    void activateTab(next.id)
+  } else {
+    layoutViews(); broadcast()
+  }
+}
+
+function maybeHibernate() {
+  if (!settings.memorySaver) return
+  const inactive = tabs.filter((t) => t.id !== activeTabId && t.id !== splitTabId && !t.pinned && !t.hibernated && views.has(t.id))
+  // Keep at most 6 live background tabs; hibernate the least recently used.
+  inactive.sort((a, b) => a.lastActiveAt - b.lastActiveAt)
+  while (inactive.length > 6) {
+    const tab = inactive.shift()!
+    hibernateTab(tab.id)
+  }
+}
+
+function hibernateTab(id: string) {
+  const tab = tabs.find((t) => t.id === id)
+  const view = views.get(id)
+  if (!tab || !view || id === activeTabId) return
+  syncTabFromWebContents(tab, view.webContents)
+  win?.contentView.removeChildView(view)
+  if (!view.webContents.isDestroyed()) view.webContents.close()
+  views.delete(id)
+  tab.hibernated = true
+  tab.loading = false
+  broadcast()
+}
+
+async function navigate(tab: TabState, input: string) {
+  const url = normalizeInput(input)
+  tab.url = url
+  tab.blocked = 0
+  const view = await ensureView(tab)
+  if (url === "aether://newtab") {
+    tab.title = "New Tab"
+    layoutViews(); broadcast()
+    return
+  }
+  await view.webContents.loadURL(url).catch(() => undefined)
+  layoutViews(); broadcast()
+}
+
+async function savePage(tab: TabState) {
+  const view = views.get(tab.id)
+  if (!view || !win) return
+  const result = await dialog.showSaveDialog(win, {
+    defaultPath: `${tab.title.replace(/[^\w\- ]+/g, "").slice(0, 60) || "page"}.html`,
+    filters: [{ name: "Web Page", extensions: ["html"] }],
+  })
+  if (!result.canceled && result.filePath) {
+    await view.webContents.savePage(result.filePath, "HTMLComplete")
+    notice = `Saved page to ${result.filePath}`
+    broadcast()
+  }
+}
+
+
+function bundledTorDir(): string | null {
+  const candidates = [
+    path.join(process.resourcesPath || "", "tor"),
+    path.join(__dirname, "../../vendor/tor-win32-x64"),
+    path.join(__dirname, "../../vendor/tor-linux-x64"),
+  ]
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, "tor", process.platform === "win32" ? "tor.exe" : "tor"))) return dir
+  }
+  return null
+}
+function bundledTorPath(): string | null {
+  const dir = bundledTorDir()
+  return dir ? path.join(dir, "tor", process.platform === "win32" ? "tor.exe" : "tor") : null
+}
+
+// Start the Tor daemon shipped inside Aether (Tor Expert Bundle 16.0.4,
+// tor 0.4.9.18). No Tor Browser install needed; Tor tabs fail closed
+// until bootstrap reaches 100%.
+function torBridgeArgs(dir: string): string[] {
+  // obfs4 bridges shipped in the Tor Expert Bundle pt_config.json, used as
+  // automatic fallback when a direct Tor connection is blocked/slow.
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(dir, "tor", "pluggable_transports", "pt_config.json"), "utf8"))
+    const ptDir = path.join(dir, "tor", "pluggable_transports") + path.sep
+    const plugin = String(cfg.pluggableTransports.lyrebird).replace("${pt_path}", ptDir)
+    const args = ["--UseBridges", "1", "--ClientTransportPlugin", plugin.replace(/^ClientTransportPlugin\s+/, "")]
+    for (const bridge of (cfg.bridges.obfs4 || []).slice(0, 4)) args.push("--Bridge", bridge)
+    return args
+  } catch { return [] }
+}
+
+function ensureBundledTor(useBridges = torUseBridges): boolean {
+  const exe = bundledTorPath()
+  if (!exe) { torDetail = "Bundled Tor binary missing"; return false }
+  if (torProcess && !torProcess.killed) return true
+  const dir = bundledTorDir()!
+  const dataDir = path.join(app.getPath("userData"), "tor-data")
+  fs.mkdirSync(dataDir, { recursive: true })
+  torStatus = "starting"; torBootstrap = 0; torStartedAt = Date.now()
+  torDetail = useBridges ? "Connecting via obfs4 bridges…" : "Connecting to Tor network…"
+  broadcast()
+  const logStream = fs.createWriteStream(path.join(app.getPath("userData"), "tor.log"), { flags: "a" })
+  torProcess = spawn(exe, [
+    "--SocksPort", `127.0.0.1:${BUNDLED_TOR_PORT}`,
+    "--DataDirectory", dataDir,
+    "--GeoIPFile", path.join(dir, "data", "geoip"),
+    "--GeoIPv6File", path.join(dir, "data", "geoip6"),
+    "--ClientOnly", "1",
+    "--Log", "notice stdout",
+    ...(useBridges ? torBridgeArgs(dir) : []),
+  ], { cwd: path.join(dir, "tor"), windowsHide: true })
+  torProcess.stdout?.pipe(logStream); torProcess.stderr?.pipe(logStream)
+  // If bootstrap stalls, restart once through bridges automatically.
+  setTimeout(() => {
+    if (torStatus === "starting" && torBootstrap < 50 && !torUseBridges) {
+      torUseBridges = true
+      notice = "Tor direct connection is slow — retrying through bridges…"
+      stopBundledTor()
+      setTimeout(() => ensureBundledTor(true), 800)
+      broadcast()
+    }
+  }, 45000)
+  const onData = (buf: Buffer) => {
+    const m = buf.toString().match(/Bootstrapped (\d+)%/g)
+    if (m?.length) {
+      torBootstrap = Number(m[m.length - 1].match(/(\d+)%/)![1])
+      torStatus = torBootstrap >= 100 ? "online" : "starting"
+      torDetail = torBootstrap >= 100 ? "Connected to Tor network" : `Bootstrapping ${torBootstrap}%`
+      if (torBootstrap >= 100) {
+        notice = "Tor connected. Tor tabs are routing through the Tor network."
+        for (const t of tabs.filter((x) => x.mode === "tor" && x.url !== "aether://newtab")) {
+          views.get(t.id)?.webContents.reload()
+        }
+      }
+      broadcast()
+    }
+  }
+  torProcess.stdout?.on("data", onData)
+  torProcess.stderr?.on("data", onData)
+  torProcess.on("exit", (code) => { torProcess = null; if (torStatus !== "online") { torStatus = "offline"; torBootstrap = 0; torDetail = `Tor exited (code ${code}). See tor.log in app data.`; broadcast() } })
+  torProcess.on("error", () => { torStatus = "offline"; broadcast() })
+  return true
+}
+function stopBundledTor() { try { torProcess?.kill() } catch { /* already gone */ } torProcess = null }
+
+
+// ---- Free VPN: Cloudflare WARP over WireGuard via bundled sing-box ----
+// Registers a free WARP device (no account, no payment), then runs a local
+// SOCKS5 inbound that only VPN-mode tabs use. Fail closed: if the tunnel
+// is down, VPN tabs get no connection instead of leaking direct traffic.
+function singboxPath(): string | null {
+  const exe = process.platform === "win32" ? "sing-box.exe" : "sing-box"
+  const candidates = [
+    path.join(process.resourcesPath || "", "singbox", exe),
+    path.join(__dirname, "../../vendor/singbox-win32-x64", exe),
+    path.join(__dirname, "../../vendor/singbox-linux-x64", exe),
+  ]
+  return candidates.find((c) => fs.existsSync(c)) || null
+}
+
+interface WarpAccount { privateKey: string; addressV4: string; addressV6: string; peerPublicKey: string; endpoint: string }
+
+async function registerWarp(): Promise<WarpAccount> {
+  const accountPath = path.join(app.getPath("userData"), "warp-account.json")
+  try { return JSON.parse(fs.readFileSync(accountPath, "utf8")) } catch { /* register below */ }
+  const { publicKey, privateKey } = generateKeyPairSync("x25519")
+  const pubRaw = (publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32)
+  const privRaw = (privateKey.export({ type: "pkcs8", format: "der" }) as Buffer).subarray(-32)
+  const res = await fetch("https://api.cloudflareclient.com/v0a2158/reg", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "User-Agent": "okhttp/3.12.1",
+      "CF-Client-Version": "a-6.33-3596",
+    },
+    body: JSON.stringify({
+      key: pubRaw.toString("base64"), install_id: "", fcm_token: "",
+      tos: new Date().toISOString(), model: "PC",
+      serial_number: randomUUID(), locale: "en_US",
+    }),
+  })
+  if (!res.ok) throw new Error(`WARP registration failed (${res.status})`)
+  const data: any = await res.json()
+  // Enable WARP on the freshly registered free device.
+  await fetch(`https://api.cloudflareclient.com/v0a2158/reg/${data.id}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      "User-Agent": "okhttp/3.12.1",
+      "CF-Client-Version": "a-6.33-3596",
+      Authorization: `Bearer ${data.token}`,
+    },
+    body: JSON.stringify({ warp_enabled: true }),
+  }).catch(() => undefined)
+  const account: WarpAccount = {
+    privateKey: privRaw.toString("base64"),
+    addressV4: data.config.interface.addresses.v4,
+    addressV6: data.config.interface.addresses.v6,
+    peerPublicKey: data.config.peers[0].public_key,
+    endpoint: (data.config.peers[0].endpoint.v4 || "162.159.192.2:0").replace(/:0$/, ":2408"),
+  }
+  fs.mkdirSync(path.dirname(accountPath), { recursive: true })
+  fs.writeFileSync(accountPath, JSON.stringify(account, null, 2), { mode: 0o600 })
+  return account
+}
+
+let warpStarting: Promise<boolean> | null = null
+function ensureWarp(): Promise<boolean> {
+  if (warpProcess && !warpProcess.killed && vpnStatus === "online") return Promise.resolve(true)
+  if (warpStarting) return warpStarting
+  warpStarting = (async () => {
+    const exe = singboxPath()
+    if (!exe) { vpnStatus = "offline"; vpnDetail = "VPN engine (sing-box) missing from build"; broadcast(); return false }
+    vpnStatus = "starting"; vpnDetail = "Connecting free VPN (Cloudflare WARP)…"; broadcast()
+    try {
+      const account = await registerWarp()
+      const [endpointHost, endpointPort] = account.endpoint.split(":")
+      const config = {
+        log: { level: "warn" },
+        dns: { servers: [{ tag: "dns", address: "1.1.1.1", detour: "warp" }], final: "dns" },
+        inbounds: [{ type: "socks", tag: "socks-in", listen: "127.0.0.1", listen_port: WARP_SOCKS_PORT }],
+        endpoints: [{
+          type: "wireguard", tag: "warp", mtu: 1280,
+          address: [`${account.addressV4}/32`, `${account.addressV6}/128`],
+          private_key: account.privateKey,
+          peers: [{
+            address: endpointHost, port: Number(endpointPort || 2408),
+            public_key: account.peerPublicKey,
+            allowed_ips: ["0.0.0.0/0", "::/0"],
+            persistent_keepalive_interval: 25,
+          }],
+        }],
+        outbounds: [{ type: "direct", tag: "direct" }],
+        route: { final: "warp", auto_detect_interface: true },
+      }
+      const configPath = path.join(app.getPath("userData"), "singbox-warp.json")
+      fs.writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 })
+      if (warpProcess && !warpProcess.killed) warpProcess.kill()
+      warpProcess = spawn(exe, ["run", "-c", configPath], { windowsHide: true })
+      const logStream = fs.createWriteStream(path.join(app.getPath("userData"), "vpn.log"), { flags: "a" })
+      warpProcess.stdout?.pipe(logStream); warpProcess.stderr?.pipe(logStream)
+      warpProcess.on("exit", () => { warpProcess = null; if (vpnStatus === "online") { vpnStatus = "offline"; vpnDetail = "VPN tunnel stopped"; broadcast() } })
+      // Wait for SOCKS listener, then verify traffic really exits via WARP.
+      for (let i = 0; i < 30; i++) {
+        if (await tcpCheck("127.0.0.1", WARP_SOCKS_PORT, 700)) break
+        await new Promise((r) => setTimeout(r, 500))
+      }
+      const ses = await configureSession("vpn")
+      const trace = await ses.fetch("https://www.cloudflare.com/cdn-cgi/trace").then((r) => r.text()).catch(() => "")
+      if (/warp=(on|plus)/.test(trace)) {
+        vpnStatus = "online"
+        const ip = trace.match(/ip=([^\n]+)/)?.[1] || ""
+        vpnDetail = `Free VPN connected (Cloudflare WARP${ip ? `, exit ${ip}` : ""})`
+        notice = "Free VPN connected (Cloudflare WARP). VPN tabs are tunnelled."
+        for (const t of tabs.filter((x) => x.mode === "vpn" && x.url !== "aether://newtab")) {
+          views.get(t.id)?.webContents.reload()
+        }
+      } else {
+        vpnStatus = "offline"
+        vpnDetail = "VPN tunnel started but verification failed — check vpn.log. VPN tabs stay blocked (no leak)."
+      }
+      broadcast()
+      return vpnStatus === "online"
+    } catch (err: any) {
+      vpnStatus = "offline"
+      vpnDetail = `Free VPN failed: ${err?.message || err}`
+      broadcast()
+      return false
+    } finally { warpStarting = null }
+  })()
+  return warpStarting
+}
+function stopWarp() { try { warpProcess?.kill() } catch { /* gone */ } warpProcess = null }
+
+// ---- Muse AI sidebar (right dock, sign in with your Muse account) ----
+async function ensureAiView(): Promise<WebContentsView> {
+  if (aiView && !aiView.webContents.isDestroyed()) return aiView
+  const ses = session.fromPartition("persist:aether-ai")
+  aiView = new WebContentsView({
+    webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false },
+  })
+  aiView.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) void createTab(url, "standard", activeWorkspaceId, true)
+    return { action: "deny" }
+  })
+  await aiView.webContents.loadURL("https://muse.ai").catch(() => undefined)
+  return aiView
+}
+
+function tcpCheck(host: string, port: number, timeout = 1800): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port })
+    const done = (ok: boolean) => { socket.destroy(); resolve(ok) }
+    socket.setTimeout(timeout)
+    socket.once("connect", () => done(true))
+    socket.once("timeout", () => done(false))
+    socket.once("error", () => done(false))
+  })
+}
+
+async function refreshNetworkStatus() {
+  if (bundledTorPath()) { if (!torProcess) ensureBundledTor() }
+  else torStatus = (await tcpCheck(settings.torHost, settings.torPort)) ? "online" : "offline"
+  if (settings.vpnMode === "custom") {
+    vpnStatus = !settings.vpnHost ? "offline"
+      : (await tcpCheck(settings.vpnHost, settings.vpnPort)) ? "online" : "offline"
+    vpnDetail = settings.vpnHost ? `Custom gateway ${settings.vpnHost}:${settings.vpnPort}` : "Custom gateway not configured"
+  } else if (tabs.some((t) => t.mode === "vpn") || vpnStatus === "online") {
+    void ensureWarp()
+  }
+  broadcast()
+}
+
+function handleShortcut(input: Electron.Input): boolean {
+  const mod = process.platform === "darwin" ? input.meta : input.control
+  const key = input.key.toLowerCase()
+  const sendUi = (command: string) => win?.webContents.send("aether:ui", command)
+  if (mod && key === "t" && !input.shift) { void createTab("aether://newtab", "standard", activeWorkspaceId); return true }
+  if (mod && input.shift && key === "t") {
+    const tab = closedTabs.shift()
+    if (tab) { tabs.push(tab); void activateTab(tab.id) }
+    return true
+  }
+  if (mod && input.shift && key === "n") { void createTab("aether://newtab", "private", activeWorkspaceId); return true }
+  if (mod && key === "w") { closeTab(activeTabId); return true }
+  if (mod && key === "l") { sendUi("focus-omnibox"); return true }
+  if (mod && key === "k") { sendUi("command-palette"); return true }
+  if (mod && key === "f") { sendUi("find"); return true }
+  if (mod && key === "r") { views.get(activeTabId)?.webContents.reload(); return true }
+  if (mod && key === "d") { sendUi("bookmark"); return true }
+  if (mod && key === "h") { sendUi("history"); return true }
+  if (mod && key === "j") { sendUi("downloads"); return true }
+  if (mod && (key === "=" || key === "+")) { void zoomActive(0.1); return true }
+  if (mod && key === "-") { void zoomActive(-0.1); return true }
+  if (mod && key === "0") { void zoomActive(0, true); return true }
+  if (input.alt && key === "arrowleft") { views.get(activeTabId)?.webContents.navigationHistory.goBack(); return true }
+  if (input.alt && key === "arrowright") { views.get(activeTabId)?.webContents.navigationHistory.goForward(); return true }
+  if (mod && key === "tab") {
+    const idx = tabs.findIndex((t) => t.id === activeTabId)
+    const next = tabs[(idx + (input.shift ? -1 : 1) + tabs.length) % tabs.length]
+    if (next) void activateTab(next.id)
+    return true
+  }
+  return false
+}
+
+async function zoomActive(delta: number, reset = false) {
+  const tab = tabs.find((t) => t.id === activeTabId)
+  const view = views.get(activeTabId)
+  if (!tab || !view) return
+  tab.zoom = reset ? 1 : Math.min(3, Math.max(0.25, Math.round((tab.zoom + delta) * 100) / 100))
+  view.webContents.setZoomFactor(tab.zoom)
+  broadcast()
+}
+
+async function handleAction(action: string, payload: any = {}): Promise<unknown> {
+  const tab = tabs.find((t) => t.id === (payload.tabId || activeTabId))
+  const view = tab ? views.get(tab.id) : undefined
+  switch (action) {
+    case "get-state": return snapshot()
+    case "set-layout": layout = { ...layout, ...payload }; layoutViews(); return true
+    case "new-tab": if (payload.mode === "tor") ensureBundledTor(); if (payload.mode === "vpn" && settings.vpnMode === "free") void ensureWarp(); return createTab(payload.url || "aether://newtab", payload.mode || "standard", payload.workspaceId || activeWorkspaceId, payload.activate !== false)
+    case "activate-tab": await activateTab(payload.tabId); return true
+    case "close-tab": closeTab(payload.tabId); return true
+    case "reopen-closed": {
+      const closed = closedTabs.shift()
+      if (closed) { tabs.push(closed); await activateTab(closed.id) }
+      return true
+    }
+    case "navigate": if (tab) await navigate(tab, payload.input); return true
+    case "back": view?.webContents.navigationHistory.goBack(); return true
+    case "forward": view?.webContents.navigationHistory.goForward(); return true
+    case "reload": view?.webContents.reload(); return true
+    case "stop": view?.webContents.stop(); return true
+    case "home": if (tab) await navigate(tab, settings.homepage); return true
+    case "pin-tab": if (tab) { tab.pinned = !tab.pinned; broadcast() } return true
+    case "mute-tab": if (tab) { tab.muted = !tab.muted; view?.webContents.setAudioMuted(tab.muted); broadcast() } return true
+    case "duplicate-tab": if (tab) await createTab(tab.url, tab.mode, tab.workspaceId); return true
+    case "hibernate-tab": hibernateTab(payload.tabId); return true
+    case "set-tab-mode": {
+      if (!tab) return false
+      const old = views.get(tab.id)
+      if (old) { win?.contentView.removeChildView(old); old.webContents.close(); views.delete(tab.id) }
+      tab.mode = payload.mode
+      if (tab.mode === "tor") ensureBundledTor()
+      if (tab.mode === "vpn" && settings.vpnMode === "free") void ensureWarp()
+      tab.blocked = 0
+      await configureSession(tab.mode)
+      await ensureView(tab)
+      if (tab.url !== "aether://newtab") await navigate(tab, tab.url)
+      layoutViews(); broadcast()
+      return true
+    }
+    case "split": {
+      if (splitTabId) splitTabId = null
+      else {
+        const other = tabs.find((t) => t.id !== activeTabId && t.workspaceId === activeWorkspaceId)
+        if (other) { splitTabId = other.id; await ensureView(other) }
+        else notice = "Open another tab first to use split view."
+      }
+      layoutViews(); broadcast(); return true
+    }
+    case "find": view?.webContents.findInPage(payload.text || "", { forward: payload.forward !== false, findNext: !!payload.findNext }); return true
+    case "stop-find": view?.webContents.stopFindInPage("clearSelection"); return true
+    case "zoom": await zoomActive(payload.delta || 0, !!payload.reset); return true
+    case "print": view?.webContents.print(); return true
+    case "save-page": if (tab) await savePage(tab); return true
+    case "devtools": view?.webContents.toggleDevTools(); return true
+    case "view-source": if (tab) await createTab(`view-source:${tab.url}`, tab.mode, tab.workspaceId); return true
+    case "screenshot": {
+      if (!view) return false
+      const image = await view.webContents.capturePage()
+      const file = path.join(app.getPath("downloads"), `aether-${Date.now()}.png`)
+      fs.writeFileSync(file, image.toPNG())
+      notice = `Screenshot saved to ${file}`; broadcast(); return file
+    }
+    case "picture-in-picture": {
+      await view?.webContents.executeJavaScript(`(async()=>{const v=document.querySelector('video');if(v&&document.pictureInPictureEnabled){await v.requestPictureInPicture();return true}return false})()`).catch(() => false)
+      return true
+    }
+    case "reader": {
+      if (!view) return false
+      const result = await view.webContents.executeJavaScript(`(()=>{const clone=document.body.cloneNode(true);clone.querySelectorAll('script,style,nav,header,footer,aside,form,iframe').forEach(e=>e.remove());const main=clone.querySelector('article,main')||clone;return {title:document.title,text:(main.innerText||'').replace(/\\n{3,}/g,'\\n\\n').slice(0,60000)}})()`).catch(() => null)
+      if (result) { reader = { title: result.title, text: result.text, url: tab!.url }; broadcast() }
+      return true
+    }
+    case "close-reader": reader = null; broadcast(); return true
+    case "toggle-bookmark": {
+      if (!tab || tab.url === "aether://newtab") return false
+      const existing = bookmarks.find((b) => b.url === tab.url)
+      bookmarks = existing ? bookmarks.filter((b) => b.id !== existing.id)
+        : [{ id: randomUUID(), title: tab.title, url: tab.url, favicon: tab.favicon, createdAt: Date.now() }, ...bookmarks]
+      notice = existing ? "Bookmark removed" : "Bookmarked"
+      broadcast(); return true
+    }
+    case "remove-bookmark": bookmarks = bookmarks.filter((b) => b.id !== payload.id); broadcast(); return true
+    case "clear-history": history = []; broadcast(); return true
+    case "remove-history": history = history.filter((h) => h.id !== payload.id); broadcast(); return true
+    case "clear-data": {
+      const modes: Mode[] = payload.mode ? [payload.mode] : ["standard", "private", "tor", "vpn"]
+      for (const mode of modes) {
+        const ses = session.fromPartition(partitionFor(mode))
+        await ses.clearCache()
+        await ses.clearStorageData()
+      }
+      notice = "Browsing data cleared"; broadcast(); return true
+    }
+    case "update-settings": {
+      settings = { ...settings, ...payload }
+      configuredSessions.clear()
+      for (const mode of ["standard", "private", "tor", "vpn"] as Mode[]) await configureSession(mode)
+      await refreshNetworkStatus()
+      broadcast(); return settings
+    }
+    case "check-network": await refreshNetworkStatus(); return { torStatus, vpnStatus }
+    case "test-vpn": {
+      if (settings.vpnMode === "free") await ensureWarp()
+      else await refreshNetworkStatus()
+      notice = vpnDetail; broadcast(); return vpnStatus
+    }
+    case "toggle-ai": {
+      aiOpen = payload.open !== undefined ? !!payload.open : !aiOpen
+      if (aiOpen) await ensureAiView()
+      layoutViews(); broadcast(); return aiOpen
+    }
+    case "ai-ask": {
+      aiOpen = true
+      await ensureAiView()
+      let context = ""
+      if (view && tab && tab.url !== "aether://newtab") {
+        const text = await view.webContents.executeJavaScript(
+          `document.body ? document.body.innerText.replace(/\\s+/g,' ').slice(0,6000) : ''`).catch(() => "")
+        context = `\n\nPage: ${tab.title}\nURL: ${tab.url}\n\n${text}`
+      }
+      clipboard.writeText(`${payload.prompt || "Summarize this page"}${context}`)
+      notice = "Prompt copied — paste it into Muse AI on the right (Ctrl+V)."
+      layoutViews(); broadcast(); return true
+    }
+    case "test-tor": {
+      ensureBundledTor()
+      try {
+        const ses = await configureSession("tor")
+        const res = await ses.fetch("https://check.torproject.org/api/ip")
+        const data = await res.json() as { IsTor?: boolean; IP?: string }
+        notice = data.IsTor ? `Tor verified. Exit IP: ${data.IP}` : "Connected through proxy, but Tor check did not confirm Tor."
+        torStatus = "online"
+      } catch {
+        if (!torProcess) torStatus = "offline"
+        notice = bundledTorPath() ? `Bundled Tor is still connecting (${torBootstrap}%). Wait a few seconds and verify again.` : `Tor is not reachable at ${settings.torHost}:${settings.torPort}. Start Tor Browser or the Tor service, then try again.`
+      }
+      broadcast(); return torStatus
+    }
+    case "new-workspace": {
+      const ws = { id: randomUUID(), name: payload.name || "Workspace", color: payload.color || "#737373" }
+      workspaces.push(ws); activeWorkspaceId = ws.id
+      await createTab("aether://newtab", "standard", ws.id)
+      return ws
+    }
+    case "activate-workspace": {
+      activeWorkspaceId = payload.id
+      const first = tabs.find((t) => t.workspaceId === payload.id)
+      if (first) await activateTab(first.id); else await createTab("aether://newtab", "standard", payload.id)
+      return true
+    }
+    case "download-action": {
+      const entry = downloads.find((d) => d.id === payload.id)
+      const item = downloadItems.get(payload.id)
+      if (payload.op === "open" && entry) await shell.openPath(entry.path)
+      if (payload.op === "show" && entry) shell.showItemInFolder(entry.path)
+      if (payload.op === "pause") item?.pause()
+      if (payload.op === "resume") item?.resume()
+      if (payload.op === "cancel") item?.cancel()
+      if (payload.op === "remove") downloads = downloads.filter((d) => d.id !== payload.id)
+      broadcast(); return true
+    }
+    case "copy-url": if (tab) clipboard.writeText(tab.url); notice = "URL copied"; broadcast(); return true
+    case "window": {
+      if (payload.op === "minimize") win?.minimize()
+      if (payload.op === "maximize") win?.isMaximized() ? win.unmaximize() : win?.maximize()
+      if (payload.op === "close") win?.close()
+      return true
+    }
+    case "dismiss-notice": notice = ""; broadcast(); return true
+    default: return false
+  }
+}
+
+async function createWindow() {
+  loadStore()
+  win = new BrowserWindow({
+    width: 1440, height: 900, minWidth: 760, minHeight: 520,
+    frame: false, backgroundColor: settings.theme === "white" ? "#f7f7f5" : "#0a0a0a", show: false,
+    title: "Aether",
+    icon: nativeImage.createEmpty(),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+    },
+  })
+  win.once("ready-to-show", () => win?.show())
+  win.on("resize", layoutViews)
+  win.on("maximize", layoutViews)
+  win.on("unmaximize", layoutViews)
+  win.webContents.on("before-input-event", (event, input) => {
+    if (handleShortcut(input)) event.preventDefault()
+  })
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }))
+
+  if (process.env.AETHER_DEV) await win.loadURL("http://localhost:5173")
+  else await win.loadFile(path.join(__dirname, "../renderer/index.html"))
+
+  const active = tabs.find((t) => t.id === activeTabId) || tabs[0]
+  await ensureView(active)
+  layoutViews()
+  broadcast()
+  void refreshNetworkStatus()
+  void initAdblocker()
+  if (tabs.some((t) => t.mode === "tor")) ensureBundledTor()
+
+  if (process.env.AETHER_SMOKE) {
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+    await wait(1800)
+    const shot = await win.webContents.capturePage()
+    fs.writeFileSync(process.env.AETHER_SMOKE, shot.toPNG())
+    const tab = tabs.find((t) => t.id === activeTabId)
+    if (tab) {
+      await navigate(tab, process.env.AETHER_SMOKE_URL || "https://example.com")
+      await wait(3500)
+      const pageShot = await views.get(tab.id)!.webContents.capturePage()
+      fs.writeFileSync(process.env.AETHER_SMOKE.replace(/\.png$/, "-page.png"), pageShot.toPNG())
+      console.log("AETHER_SMOKE_OK", tab.title, tab.url, JSON.stringify(views.get(tab.id)?.getBounds()), win.contentView.children.length, layout)
+    }
+    app.quit()
+  }
+}
+
+app.commandLine.appendSwitch("enable-gpu-rasterization")
+app.commandLine.appendSwitch("enable-zero-copy")
+app.commandLine.appendSwitch("ignore-gpu-blocklist")
+
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) app.quit()
+else {
+  app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus() } })
+  app.whenReady().then(async () => {
+    ipcMain.handle("aether:invoke", (_e, action: string, payload: unknown) => handleAction(action, payload))
+    app.on("before-quit", () => { stopBundledTor(); stopWarp() })
+    app.on("certificate-error", (event, _wc, url, _error, _cert, callback) => {
+      event.preventDefault()
+      notice = `Blocked insecure certificate for ${url}`
+      broadcast()
+      callback(false)
+    })
+    await createWindow()
+    app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) void createWindow() })
+  })
+  app.on("window-all-closed", () => { stopBundledTor(); stopWarp(); saveStore(); if (process.platform !== "darwin") app.quit() })
+}
