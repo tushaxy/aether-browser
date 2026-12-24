@@ -11,7 +11,7 @@ export interface Bookmark { id: string; title: string; url: string; favicon: str
 export interface HistoryItem { id: string; title: string; url: string; favicon: string; visitedAt: number }
 export interface DownloadState {
   id: string; filename: string; url: string; path: string
-  received: number; total: number; state: string; startedAt: number
+  received: number; total: number; state: string; startedAt: number; speed?: number
 }
 export interface Settings {
   searchEngine: "duckduckgo" | "google" | "brave" | "bing"
@@ -19,7 +19,7 @@ export interface Settings {
   verticalTabs: boolean; bookmarksBar: boolean; shield: boolean
   httpsUpgrade: boolean; blockThirdPartyCookies: boolean; memorySaver: boolean
   torHost: string; torPort: number
-  vpnType: "socks5" | "http" | "https"; vpnHost: string; vpnPort: number; vpnMode: "free" | "custom"; uiVersion: number
+  vpnType: "socks5" | "http" | "https"; vpnHost: string; vpnPort: number; vpnMode: "free" | "custom"; uiVersion: number; extensions: string[]
   restoreSession: boolean
 }
 export interface BrowserState {

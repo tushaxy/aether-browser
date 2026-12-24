@@ -10,3 +10,4 @@ vendor/singbox-win32-x64/*.exe
 vendor/singbox-linux-x64/
 
 vendor/
+release-win-v5/

@@ -1,6 +1,6 @@
 {
   "name": "aether-browser",
-  "version": "0.4.0",
+  "version": "5.0.0",
   "private": true,
   "description": "Aether \u2014 free ad-free privacy browser with bundled Tor, free WARP VPN, Brave-style Shields and Muse AI sidebar.",
   "main": "dist/main/main.js",
@@ -16,12 +16,7 @@
     "dist:mac": "npm run build && electron-builder --mac dmg"
   },
   "dependencies": {
-    "@ghostery/adblocker-electron": "^2.20.3",
-    "cross-fetch": "^4.1.0",
-    "lucide-react": "^0.469.0",
-    "motion": "^11.15.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "@ghostery/adblocker-electron": "^2.20.3"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
@@ -34,7 +29,11 @@
     "electron-builder": "^25.1.8",
     "typescript": "^5.7.2",
     "vite": "^6.0.5",
-    "wait-on": "^8.0.1"
+    "wait-on": "^8.0.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "lucide-react": "^0.469.0",
+    "motion": "^11.15.0"
   },
   "build": {
     "appId": "com.tushar.aether",

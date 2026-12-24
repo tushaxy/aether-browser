@@ -92,9 +92,9 @@ export default function App() {
       left: state.settings.verticalTabs ? (window.innerWidth <= 980 ? 204 : 248) : 0,
       right: panel === "ai" ? 400 : panel !== "none" ? 372 : 0,
       bottom: findOpen ? 48 : 0,
-      overlay: palette || !!state.reader || modeMenu,
+      overlay: palette || !!state.reader,
     })
-  }, [state?.settings.verticalTabs, state?.settings.bookmarksBar, panel, findOpen, palette, state?.reader, modeMenu])
+  }, [state?.settings.verticalTabs, state?.settings.bookmarksBar, panel, findOpen, palette, state?.reader])
 
   const suggestions = useMemo(() => {
     if (!state || !omniboxFocused || omnibox.length < 2) return []
@@ -389,25 +389,48 @@ export default function App() {
               </div>
             )}
             {panel === "downloads" && (
-              <div className="panel-body">
-                {state.downloads.map((d) => (
-                  <div className="download" key={d.id}>
-                    <FileText size={18} />
-                    <div>
-                      <strong>{d.filename}</strong>
-                      <small>{d.state} · {formatBytes(d.received)}{d.total ? ` / ${formatBytes(d.total)}` : ""}</small>
-                      {d.total > 0 && <div className="progress"><span style={{ width: `${Math.min(100, d.received / d.total * 100)}%` }} /></div>}
-                      <div className="row-actions">
-                        {d.state === "completed" && <><button onClick={() => invoke("download-action", { id: d.id, op: "open" })}>Open</button><button onClick={() => invoke("download-action", { id: d.id, op: "show" })}>Folder</button></>}
-                        {d.state === "progressing" && <button onClick={() => invoke("download-action", { id: d.id, op: "pause" })}>Pause</button>}
-                        {d.state === "paused" && <button onClick={() => invoke("download-action", { id: d.id, op: "resume" })}>Resume</button>}
-                        {(d.state === "progressing" || d.state === "paused") && <button onClick={() => invoke("download-action", { id: d.id, op: "cancel" })}>Cancel</button>}
-                        <button onClick={() => invoke("download-action", { id: d.id, op: "remove" })}>Remove</button>
+              <div className="panel-body downloads-panel">
+                <div className="downloads-head">
+                  <span>{state.downloads.length} download{state.downloads.length === 1 ? "" : "s"}</span>
+                  {state.downloads.length > 0 && (
+                    <button onClick={() => invoke("clear-downloads")}>Clear finished</button>
+                  )}
+                </div>
+                {state.downloads.map((d) => {
+                  const pct = d.total > 0 ? Math.min(100, Math.round(d.received / d.total * 100)) : 0
+                  const ext = (d.filename.split(".").pop() || "").toUpperCase().slice(0, 4)
+                  return (
+                    <div className={`download-card ${d.state}`} key={d.id}>
+                      <div className="download-icon">{ext || "FILE"}</div>
+                      <div className="download-main">
+                        <strong title={d.filename}>{d.filename}</strong>
+                        <small>
+                          {d.state === "progressing"
+                            ? `${pct}% · ${formatBytes(d.received)}${d.total ? ` of ${formatBytes(d.total)}` : ""}${d.speed ? ` · ${formatBytes(d.speed)}/s` : ""}`
+                            : d.state === "completed" ? `${formatBytes(d.received)} · Completed`
+                            : `${d.state} · ${formatBytes(d.received)}`}
+                        </small>
+                        {d.state === "progressing" && (
+                          <div className="progress"><span style={{ width: `${pct}%` }} /></div>
+                        )}
+                        <div className="row-actions">
+                          {d.state === "completed" && <><button onClick={() => invoke("download-action", { id: d.id, op: "open" })}>Open</button><button onClick={() => invoke("download-action", { id: d.id, op: "show" })}>Show in folder</button></>}
+                          {d.state === "progressing" && <button onClick={() => invoke("download-action", { id: d.id, op: "pause" })}>Pause</button>}
+                          {d.state === "paused" && <button onClick={() => invoke("download-action", { id: d.id, op: "resume" })}>Resume</button>}
+                          {(d.state === "progressing" || d.state === "paused") && <button onClick={() => invoke("download-action", { id: d.id, op: "cancel" })}>Cancel</button>}
+                          <button onClick={() => invoke("download-action", { id: d.id, op: "remove" })}>Remove</button>
+                        </div>
                       </div>
                     </div>
+                  )
+                })}
+                {!state.downloads.length && (
+                  <div className="downloads-empty">
+                    <Download size={28} />
+                    <strong>No downloads yet</strong>
+                    <p>Files you download will appear here with progress and speed.</p>
                   </div>
-                ))}
-                {!state.downloads.length && <p className="empty">Downloads will appear here.</p>}
+                )}
               </div>
             )}
             {panel === "notes" && (
@@ -546,6 +569,24 @@ function SettingsPanel({ state }: { state: BrowserState }) {
       </div>
       <label className="field">Gateway host<input value={s.vpnHost} placeholder="vpn.example.com" onChange={(e) => update({ vpnHost: e.target.value })} /></label>
       <button className="primary-btn" onClick={() => invoke("check-network")}>Check Tor + VPN status</button>
+
+      <h3>Extensions</h3>
+      <p className="hint">Load unpacked Chrome extensions (folder with manifest.json). They run in Standard tabs and are restored on launch.</p>
+      {(s.extensions || []).map((extPath) => (
+        <div className="list-row" key={extPath}>
+          <button><span><strong>{extPath.split(/[\\/]/).pop()}</strong><small>{extPath}</small></span></button>
+          <button className="icon-btn tiny" onClick={() => update({ extensions: s.extensions.filter((e) => e !== extPath) })}><X size={13} /></button>
+        </div>
+      ))}
+      <button className="primary-btn" onClick={() => invoke("load-extension")}>Load unpacked extension…</button>
+
+      <h3>Install app</h3>
+      <p className="hint">Install the current website as an app: a desktop shortcut that opens it in its own Aether window, like Chrome/Brave.</p>
+      <button className="primary-btn" onClick={() => invoke("install-app")}>Install current site as app</button>
+
+      <h3>Diagnostics</h3>
+      <p className="hint">Tor: <strong>{state.torStatus}</strong> — {state.torDetail}<br />VPN: <strong>{state.vpnStatus}</strong> — {state.vpnDetail}</p>
+      <button className="primary-btn" onClick={() => invoke("open-logs")}>Open logs folder (tor.log / vpn.log)</button>
 
       <h3>Appearance & browsing</h3>
       <Toggle label="Vertical tabs" value={s.verticalTabs} onChange={(v) => update({ verticalTabs: v })} />

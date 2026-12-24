@@ -458,3 +458,22 @@ kbd {
 .tab-strip .logo.small { margin-bottom: 7px; }
 .tab-strip .icon-btn { margin-bottom: 4px; }
 .tab-strip .window-controls { margin-bottom: 4px; }
+
+/* v5 fixes: interactive chrome must never be a drag region */
+.tab-strip button, .tab-strip .tab, .toolbar button, .toolbar input,
+.sidebar button, .sidebar input, .sidebar .tab { -webkit-app-region: no-drag; }
+
+/* Downloads panel */
+.downloads-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; color: var(--muted); font-size: 12.5px; }
+.downloads-head button { border: 0; background: transparent; color: var(--text); font-weight: 550; padding: 4px 6px; border-radius: 6px; }
+.downloads-head button:hover { background: var(--surface-hover); }
+.download-card { display: flex; gap: 12px; padding: 13px; border: 1px solid var(--line); border-radius: 12px; margin-bottom: 9px; background: var(--surface); }
+.download-card.completed { border-color: var(--line-strong); }
+.download-icon { width: 44px; height: 44px; flex: 0 0 44px; display: grid; place-items: center; border-radius: 10px; background: var(--inverse); color: var(--inverse-text); font-size: 10px; font-weight: 700; letter-spacing: .04em; }
+.download-main { flex: 1; min-width: 0; }
+.download-main strong, .download-main small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.download-main strong { font-weight: 550; }
+.download-main small { color: var(--faint); margin-top: 2px; font-size: 12px; }
+.downloads-empty { text-align: center; padding: 48px 20px; color: var(--muted); }
+.downloads-empty strong { display: block; margin: 12px 0 4px; color: var(--text); }
+.downloads-empty p { margin: 0; font-size: 13px; }

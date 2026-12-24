@@ -9,6 +9,7 @@ import {
   clipboard,
   Menu,
   nativeImage,
+  nativeTheme,
   type DownloadItem as ElectronDownloadItem,
   type Session,
   type WebContents,
@@ -48,7 +49,7 @@ interface Bookmark { id: string; title: string; url: string; favicon: string; cr
 interface HistoryItem { id: string; title: string; url: string; favicon: string; visitedAt: number }
 interface DownloadState {
   id: string; filename: string; url: string; path: string
-  received: number; total: number; state: string; startedAt: number
+  received: number; total: number; state: string; startedAt: number; speed?: number
 }
 interface Settings {
   searchEngine: SearchEngine
@@ -69,6 +70,7 @@ interface Settings {
   vpnPort: number
   vpnMode: "free" | "custom"
   uiVersion: number
+  extensions: string[]
   restoreSession: boolean
 }
 
@@ -91,6 +93,7 @@ const DEFAULT_SETTINGS: Settings = {
   vpnPort: 1080,
   vpnMode: "free",
   uiVersion: 2,
+  extensions: [],
   restoreSession: true,
 }
 
@@ -193,6 +196,11 @@ function saveStore() {
   }, 250)
 }
 
+function applyTheme() {
+  // Websites follow Aether's palette: black -> dark sites, white -> light.
+  nativeTheme.themeSource = settings.theme === "white" ? "light" : "dark"
+}
+
 function snapshot() {
   return {
     tabs, activeTabId, splitTabId, workspaces, activeWorkspaceId,
@@ -246,6 +254,15 @@ async function configureSession(mode: Mode): Promise<Session> {
   if (configuredSessions.has(partition)) return ses
   configuredSessions.add(partition)
 
+  try {
+    ses.registerPreloadScript({
+      type: "frame",
+      filePath: path.join(__dirname, "adblock-preload.js"),
+    })
+  } catch { /* older Electron */ }
+  for (const extPath of settings.extensions || []) {
+    ses.loadExtension(extPath, { allowFileAccess: true }).catch(() => undefined)
+  }
   const ua = ses.getUserAgent().replace(/Electron\/[\d.]+ /, "").replace(/aether-browser\/[\d.]+ /, "")
   ses.setUserAgent(ua)
 
@@ -302,7 +319,13 @@ async function configureSession(mode: Mode): Promise<Session> {
     downloads = [entry, ...downloads]
     notice = `Downloading ${filename}`
     broadcast()
+    let lastBytes = 0; let lastTime = Date.now()
     item.on("updated", () => {
+      const now = Date.now()
+      if (now - lastTime >= 500) {
+        entry.speed = Math.round((item.getReceivedBytes() - lastBytes) * 1000 / (now - lastTime))
+        lastBytes = item.getReceivedBytes(); lastTime = now
+      }
       entry.received = item.getReceivedBytes()
       entry.total = item.getTotalBytes()
       entry.state = item.isPaused() ? "paused" : "progressing"
@@ -374,6 +397,8 @@ const YOUTUBE_AD_SKIPPER = `(() => {
 })()`
 
 function injectCosmetics(tab: TabState, wc: WebContents) {
+  const scheme = settings.theme === "white" ? "light" : "dark"
+  void wc.insertCSS(`:root { color-scheme: ${scheme}; }`).catch(() => undefined)
   if (!settings.shield) return
   const url = wc.getURL()
   if (!/^https?:/.test(url)) return
@@ -408,6 +433,8 @@ function isAdUrl(url: string, sourceUrl: string): boolean {
   } catch { /* ignore */ }
   return false
 }
+
+function hostName(url: string) { try { return new URL(url).hostname } catch { return url } }
 
 function normalizeInput(input: string): string {
   const value = input.trim()
@@ -868,7 +895,20 @@ function ensureWarp(): Promise<boolean> {
         await new Promise((r) => setTimeout(r, 500))
       }
       const ses = await configureSession("vpn")
-      const trace = await ses.fetch("https://www.cloudflare.com/cdn-cgi/trace").then((r) => r.text()).catch(() => "")
+      let trace = await ses.fetch("https://www.cloudflare.com/cdn-cgi/trace").then((r) => r.text()).catch(() => "")
+      // Some networks block UDP 2408; retry WARP on its alternate ports.
+      for (const altPort of [500, 1701, 4500]) {
+        if (/warp=(on|plus)/.test(trace)) break
+        vpnDetail = `Retrying free VPN on port ${altPort}…`; broadcast()
+        ;(config.endpoints[0].peers[0] as any).port = altPort
+        fs.writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 })
+        if (warpProcess && !warpProcess.killed) warpProcess.kill()
+        await new Promise((r) => setTimeout(r, 600))
+        warpProcess = spawn(exe, ["run", "-c", configPath], { windowsHide: true })
+        warpProcess.stdout?.pipe(logStream); warpProcess.stderr?.pipe(logStream)
+        await new Promise((r) => setTimeout(r, 3500))
+        trace = await ses.fetch("https://www.cloudflare.com/cdn-cgi/trace").then((r) => r.text()).catch(() => "")
+      }
       if (/warp=(on|plus)/.test(trace)) {
         vpnStatus = "online"
         const ip = trace.match(/ip=([^\n]+)/)?.[1] || ""
@@ -1069,6 +1109,7 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
     }
     case "update-settings": {
       settings = { ...settings, ...payload }
+      applyTheme()
       configuredSessions.clear()
       for (const mode of ["standard", "private", "tor", "vpn"] as Mode[]) await configureSession(mode)
       await refreshNetworkStatus()
@@ -1142,6 +1183,55 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
       if (payload.op === "close") win?.close()
       return true
     }
+    case "load-extension": {
+      if (!win) return false
+      const result = await dialog.showOpenDialog(win, {
+        title: "Select unpacked extension folder",
+        properties: ["openDirectory"],
+      })
+      if (result.canceled || !result.filePaths[0]) return false
+      const extPath = result.filePaths[0]
+      try {
+        const ses = await configureSession("standard")
+        const ext = await ses.loadExtension(extPath, { allowFileAccess: true })
+        if (!settings.extensions.includes(extPath)) settings.extensions.push(extPath)
+        notice = `Extension loaded: ${ext.name} ${ext.version}`
+      } catch (err: any) {
+        notice = `Could not load extension: ${err?.message || err}`
+      }
+      broadcast(); return true
+    }
+    case "remove-extension": {
+      settings.extensions = settings.extensions.filter((e) => e !== payload.path)
+      notice = "Extension removed (restart Aether to fully unload)"
+      broadcast(); return true
+    }
+    case "list-extensions": {
+      const ses = await configureSession("standard")
+      return ses.getAllExtensions().map((e) => ({ id: e.id, name: e.name, version: e.version, path: e.path }))
+    }
+    case "install-app": {
+      if (!tab || tab.url === "aether://newtab") return false
+      const name = (tab.title || hostName(tab.url)).replace(/[\\/:*?"<>|]/g, "").slice(0, 40) || "Web App"
+      const desktop = app.getPath("desktop")
+      if (process.platform === "win32") {
+        const ok = shell.writeShortcutLink(path.join(desktop, `${name}.lnk`), {
+          target: process.execPath,
+          args: `--app=${tab.url}`,
+          description: `${name} — installed from Aether`,
+        })
+        notice = ok ? `Installed "${name}" to your Desktop` : "Could not create desktop shortcut"
+      } else {
+        fs.writeFileSync(path.join(desktop, `${name}.url`), `[InternetShortcut]\nURL=${tab.url}\n`)
+        notice = `Shortcut for "${name}" saved to Desktop`
+      }
+      broadcast(); return true
+    }
+    case "open-logs": {
+      await shell.openPath(app.getPath("userData"))
+      return true
+    }
+    case "clear-downloads": downloads = downloads.filter((d) => d.state === "progressing"); broadcast(); return true
     case "dismiss-notice": notice = ""; broadcast(); return true
     default: return false
   }
@@ -1149,6 +1239,7 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
 
 async function createWindow() {
   loadStore()
+  applyTheme()
   win = new BrowserWindow({
     width: 1440, height: 900, minWidth: 760, minHeight: 520,
     frame: false, backgroundColor: settings.theme === "white" ? "#f7f7f5" : "#0a0a0a", show: false,
@@ -1205,6 +1296,23 @@ if (!gotLock) app.quit()
 else {
   app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus() } })
   app.whenReady().then(async () => {
+    const appArg = process.argv.find((a) => a.startsWith("--app="))
+    if (appArg) {
+      const url = appArg.slice("--app=".length)
+      loadStore(); applyTheme()
+      const appWin = new BrowserWindow({
+        width: 1100, height: 800, title: hostName(url),
+        backgroundColor: settings.theme === "white" ? "#ffffff" : "#0a0a0a",
+        webPreferences: {
+          sandbox: true, contextIsolation: true, nodeIntegration: false,
+          session: await configureSession("standard"),
+        },
+      })
+      void initAdblocker()
+      await appWin.loadURL(url).catch(() => undefined)
+      app.on("window-all-closed", () => app.quit())
+      return
+    }
     ipcMain.handle("aether:invoke", (_e, action: string, payload: unknown) => handleAction(action, payload))
     app.on("before-quit", () => { stopBundledTor(); stopWarp() })
     app.on("certificate-error", (event, _wc, url, _error, _cert, callback) => {
