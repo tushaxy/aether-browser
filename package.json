@@ -1,6 +1,6 @@
 {
   "name": "aether-browser",
-  "version": "6.0.0",
+  "version": "6.1.0",
   "private": true,
   "description": "Aether \u2014 free ad-free privacy browser with bundled Tor, free WARP VPN, Brave-style Shields and Muse AI sidebar.",
   "main": "dist/main/main.js",
