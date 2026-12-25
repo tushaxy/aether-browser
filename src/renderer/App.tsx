@@ -3,7 +3,7 @@ import { AnimatePresence, MotionConfig, motion } from "motion/react"
 import {
   AlertTriangle, ArrowLeft, ArrowRight, BookOpen, ChevronDown, Columns2, Command,
   Crown, Download, EyeOff, Globe2, History, Home, Lock, Minus, Moon, MoonStar,
-  NotebookPen, Plus, RotateCcw, RotateCw, Search, Settings, Shield, ShieldCheck,
+  NotebookPen, Plus, RotateCcw, RotateCw, Search, Settings, Shield, ShieldAlert, ShieldCheck,
   Sparkles, Square, Star, Sun, Volume2, VolumeX, X,
 } from "lucide-react"
 import type { BrowserState, Mode, TabState } from "./types"
@@ -334,6 +334,7 @@ export default function App() {
                     {MODE_META[activeTab.mode].label}<ChevronDown size={13} />
                   </button>
                 </div>
+                <button className="icon-btn" title="Tor & VPN controls" aria-label="Tor and VPN controls" onClick={() => setPanel(panel === "network" ? "none" : "network")}><ShieldAlert size={16} /></button>
                 <button className="icon-btn" title="Split view" aria-label="Split view" onClick={() => invoke("split")}><Columns2 size={16} /></button>
                 <button className="icon-btn" title="Reader mode" aria-label="Reader mode" onClick={() => invoke("reader")}><BookOpen size={16} /></button>
                 <button className="icon-btn" title="Downloads" aria-label="Downloads" onClick={() => setPanel(panel === "downloads" ? "none" : "downloads")}><Download size={16} /></button>

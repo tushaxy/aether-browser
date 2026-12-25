@@ -170,6 +170,13 @@ const KNOWN_ACTIONS = new Set<string>([
   "toggle-extension",
   "uninstall-app",
   "launch-app",
+  "toggle-site-shield",
+  "update-filters",
+  "report-site-breakage",
+  "disconnect-tor",
+  "tor-new-identity",
+  "disconnect-vpn",
+  "import-wireguard-conf",
 ])
 
 export function isValidIpcAction(action: string, payload: unknown): boolean {

@@ -10,6 +10,7 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
+  safeStorage,
   type DownloadItem as ElectronDownloadItem,
   type Session,
   type WebContents,
@@ -32,6 +33,7 @@ import {
 } from "./security"
 import { isDangerousDownload } from "./downloads"
 import { parseBookmarksHtml, serializeBookmarksHtml } from "./bookmarks"
+import { isShieldActiveForUrl, parseWireGuardConf, toggleHostException, type WireGuardConfig } from "./network"
 import {
   DEFAULT_SHORTCUTS,
   resolveTheme,
@@ -89,7 +91,10 @@ interface Settings {
   vpnType: "socks5" | "http" | "https"
   vpnHost: string
   vpnPort: number
-  vpnMode: "free" | "custom"
+  vpnMode: "free" | "custom" | "wireguard"
+  wireguardConfName?: string
+  torOverVpn: boolean
+  shieldExceptions: string[]
   uiVersion: number
   extensions: string[]
   extensionItems: ExtensionItem[]
@@ -129,6 +134,8 @@ const DEFAULT_SETTINGS: Settings = {
   vpnHost: "",
   vpnPort: 1080,
   vpnMode: "free",
+  torOverVpn: false,
+  shieldExceptions: [],
   uiVersion: 2,
   extensions: [],
   extensionItems: [],
@@ -177,19 +184,25 @@ let history: HistoryItem[] = []
 let downloads: DownloadState[] = []
 let settings: Settings = { ...DEFAULT_SETTINGS }
 let closedTabs: TabState[] = []
-let torStatus: "unknown" | "starting" | "online" | "offline" = "unknown"
+let torStatus: "off" | "unknown" | "starting" | "connecting" | "online" | "reconnecting" | "offline" | "error" = "off"
 let torBootstrap = 0
 let torProcess: ChildProcess | null = null
+let torBridgeTimer: NodeJS.Timeout | null = null
 const BUNDLED_TOR_PORT = 19050
-let vpnStatus: "unconfigured" | "starting" | "online" | "offline" = "offline"
-let vpnDetail = "Free VPN (Cloudflare WARP) starts on first use"
-let torDetail = ""
+const BUNDLED_TOR_CONTROL_PORT = 19051
+let vpnStatus: "unconfigured" | "starting" | "online" | "offline" | "error" = "unconfigured"
+let vpnDetail = "Not configured / disconnected"
+let vpnConnectedAt: number | null = null
+let vpnExitIp: string | undefined = undefined
+let torDetail = "Tor is off"
 let torUseBridges = false
 let torStartedAt = 0
 let warpProcess: ChildProcess | null = null
 const WARP_SOCKS_PORT = 19081
 let adblocker: ElectronBlocker | null = null
 let adblockReady = false
+let adblockUpdatedAt: number | null = null
+let customWireGuard: WireGuardConfig | null = null
 let aiOpen = false
 let aiView: WebContentsView | null = null
 let notice = ""
@@ -276,7 +289,7 @@ function snapshot() {
     resolvedTheme: currentResolvedTheme(),
     findResult,
     canReopenClosed: closedTabs.length > 0,
-    torStatus, torBootstrap, torDetail, vpnStatus, vpnDetail, adblockReady, aiOpen, notice, reader,
+    torStatus, torBootstrap, torDetail, vpnStatus, vpnDetail, vpnConnectedAt, vpnExitIp, adblockReady, adblockUpdatedAt, aiOpen, notice, reader,
     platform: process.platform,
     version: app.getVersion(),
     versions: {
@@ -337,7 +350,7 @@ function closeTab(id: string) {
 }
 
 function partitionFor(mode: Mode) {
-  if (mode === "private") return "aether-private"
+  if (mode === "private" || mode === "tor") return `aether-${mode}`
   return `persist:aether-${mode}`
 }
 
@@ -475,15 +488,20 @@ async function configureSession(mode: Mode): Promise<Session> {
       callback({ redirectURL: url.toString() })
       return
     }
-    if (settings.shield && url.protocol.startsWith("http")) {
+    if (url.protocol.startsWith("http")) {
       const tab = tabs.find((t) => views.get(t.id)?.webContents.id === details.webContentsId)
+      const siteUrl = details.referrer || tab?.url || details.url
+      if (!isShieldActiveForUrl(settings.shield, siteUrl, settings.shieldExceptions || [])) {
+        callback({})
+        return
+      }
       let blocked = TRACKER_HOSTS.some((h) => url.hostname === h || url.hostname.endsWith("." + h))
       let redirect: string | undefined
       if (!blocked && adblocker) {
         try {
           const req = AdblockRequest.fromRawDetails({
             url: details.url, type: (details.resourceType || "other") as any,
-            sourceUrl: details.referrer || tab?.url || "", tabId: details.webContentsId || 0,
+            sourceUrl: siteUrl, tabId: details.webContentsId || 0,
           })
           const result: any = adblocker.match(req)
           if (result?.match) { blocked = true; redirect = result.redirect?.dataUrl }
@@ -548,12 +566,13 @@ async function configureSession(mode: Mode): Promise<Session> {
 // on disk and refreshed weekly. Network blocking + cosmetic hiding +
 // popup blocking + a YouTube in-stream ad skipper.
 let adblockRetries = 0
-async function initAdblocker() {
+async function initAdblocker(forceRefresh = false) {
   try {
     const cachePath = path.join(app.getPath("userData"), "adblock-engine.bin")
     try {
       const stat = fs.statSync(cachePath)
-      if (Date.now() - stat.mtimeMs > 7 * 24 * 3600 * 1000) fs.unlinkSync(cachePath)
+      if (forceRefresh || Date.now() - stat.mtimeMs > 7 * 24 * 3600 * 1000) fs.unlinkSync(cachePath)
+      else adblockUpdatedAt = stat.mtimeMs
     } catch { /* no cache yet */ }
     adblocker = await ElectronBlocker.fromPrebuiltFull(fetch as any, {
       path: cachePath,
@@ -561,6 +580,7 @@ async function initAdblocker() {
       write: fs.promises.writeFile,
     } as any)
     adblockReady = true
+    if (!adblockUpdatedAt || forceRefresh) adblockUpdatedAt = Date.now()
     console.log("AETHER_ADBLOCK_READY")
     broadcast()
   } catch {
@@ -579,36 +599,16 @@ const YOUTUBE_AD_CSS = `
   tp-yt-paper-dialog:has(yt-mealbar-promo-renderer), ytd-mealbar-promo-renderer
   { display: none !important; }`
 
-const YOUTUBE_AD_SKIPPER = `(() => {
-  if (window.__aetherAdSkipper) return; window.__aetherAdSkipper = true;
-  const tick = () => {
-    try {
-      const player = document.querySelector('.html5-video-player');
-      const video = document.querySelector('video');
-      const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
-      if (skip) skip.click();
-      if (player && player.classList.contains('ad-showing') && video) {
-        video.muted = true;
-        if (isFinite(video.duration) && video.duration > 0) video.currentTime = video.duration;
-        video.playbackRate = 16;
-      }
-      document.querySelectorAll('.ytp-ad-overlay-close-button').forEach(b => b.click());
-    } catch (e) {}
-  };
-  setInterval(tick, 400); tick();
-})()`
-
 function injectCosmetics(tab: TabState, wc: WebContents) {
   const scheme = resolveWebsiteColorScheme(settings.websiteColorScheme, currentResolvedTheme())
   if (scheme) void wc.insertCSS(`:root { color-scheme: ${scheme}; }`).catch(() => undefined)
-  if (!settings.shield) return
   const url = wc.getURL()
   if (!/^https?:/.test(url)) return
+  if (!isShieldActiveForUrl(settings.shield, url, settings.shieldExceptions || [])) return
   try {
     const u = new URL(url)
     if (/(^|\.)youtube\.com$/.test(u.hostname) || u.hostname === "youtu.be") {
       void wc.insertCSS(YOUTUBE_AD_CSS).catch(() => undefined)
-      void wc.executeJavaScript(YOUTUBE_AD_SKIPPER).catch(() => undefined)
     }
     if (adblocker) {
       const parts = u.hostname.split(".")
@@ -671,6 +671,9 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
   views.set(tab.id, view)
   tab.hibernated = false
   const wc = view.webContents
+  if (tab.mode === "tor" || tab.mode === "vpn") {
+    wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp")
+  }
   wc.setAudioMuted(tab.muted)
   wc.setZoomFactor(tab.zoom || 1)
 
@@ -727,13 +730,14 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
     if (!isAllowedNavigationUrl(url) || url === "aether://newtab") return { action: "deny" }
     // Brave-style popup blocking: ad popups/popunders never open.
     const popupLike = disposition === "new-window" || /width=|height=/.test(features || "")
-    if (settings.shield && isAdUrl(url, wc.getURL())) {
+    const shieldHere = isShieldActiveForUrl(settings.shield, wc.getURL(), settings.shieldExceptions || [])
+    if (shieldHere && isAdUrl(url, wc.getURL())) {
       tab.blocked += 1
       notice = "Shield blocked an ad popup"
       broadcast()
       return { action: "deny" }
     }
-    if (settings.shield && popupLike && disposition === "new-window" && isAdUrl(url, wc.getURL())) {
+    if (shieldHere && popupLike && disposition === "new-window" && isAdUrl(url, wc.getURL())) {
       return { action: "deny" }
     }
     void createTab(url, tab.mode, tab.workspaceId, true)
@@ -929,64 +933,155 @@ function torBridgeArgs(dir: string): string[] {
 
 function ensureBundledTor(useBridges = torUseBridges): boolean {
   const exe = bundledTorPath()
-  if (!exe) { torDetail = "Bundled Tor binary missing"; return false }
+  if (!exe) {
+    torStatus = "off"
+    torDetail = "Tor binary not installed (run scripts/fetch-vendor.ps1 or configure external Tor host/port)"
+    broadcast()
+    return false
+  }
   if (torProcess && !torProcess.killed) return true
   const dir = bundledTorDir()!
   const dataDir = path.join(app.getPath("userData"), "tor-data")
   fs.mkdirSync(dataDir, { recursive: true })
+  if (torBridgeTimer) { clearTimeout(torBridgeTimer); torBridgeTimer = null }
   torStatus = "starting"; torBootstrap = 0; torStartedAt = Date.now()
   torDetail = useBridges ? "Connecting via obfs4 bridges…" : "Connecting to Tor network…"
   broadcast()
   const logStream = fs.createWriteStream(path.join(app.getPath("userData"), "tor.log"), { flags: "a" })
+  const extraArgs: string[] = []
+  if (settings.torOverVpn && vpnStatus === "online") {
+    extraArgs.push("--Socks5Proxy", `127.0.0.1:${WARP_SOCKS_PORT}`)
+    torDetail = "Connecting to Tor over verified VPN…"
+  }
   torProcess = spawn(exe, [
     "--SocksPort", `127.0.0.1:${BUNDLED_TOR_PORT}`,
+    "--ControlPort", `127.0.0.1:${BUNDLED_TOR_CONTROL_PORT}`,
+    "--CookieAuthentication", "0",
     "--DataDirectory", dataDir,
     "--GeoIPFile", path.join(dir, "data", "geoip"),
     "--GeoIPv6File", path.join(dir, "data", "geoip6"),
     "--ClientOnly", "1",
     "--Log", "notice stdout",
+    ...extraArgs,
     ...(useBridges ? torBridgeArgs(dir) : []),
   ], { cwd: path.join(dir, "tor"), windowsHide: true })
   torProcess.stdout?.pipe(logStream); torProcess.stderr?.pipe(logStream)
-  // If bootstrap stalls, restart once through bridges automatically.
-  setTimeout(() => {
+
+  torBridgeTimer = setTimeout(() => {
+    torBridgeTimer = null
     if (torStatus === "starting" && torBootstrap < 50 && !torUseBridges) {
       torUseBridges = true
+      torStatus = "reconnecting"
       notice = "Tor direct connection is slow — retrying through bridges…"
-      stopBundledTor()
+      stopBundledTor(false)
       setTimeout(() => ensureBundledTor(true), 800)
       broadcast()
     }
   }, 45000)
+
   const onData = (buf: Buffer) => {
     const m = buf.toString().match(/Bootstrapped (\d+)%/g)
     if (m?.length) {
       torBootstrap = Number(m[m.length - 1].match(/(\d+)%/)![1])
-      torStatus = torBootstrap >= 100 ? "online" : "starting"
-      torDetail = torBootstrap >= 100 ? "Connected to Tor network" : `Bootstrapping ${torBootstrap}%`
       if (torBootstrap >= 100) {
-        notice = "Tor connected. Tor tabs are routing through the Tor network."
-        for (const t of tabs.filter((x) => x.mode === "tor" && x.url !== "aether://newtab")) {
-          views.get(t.id)?.webContents.reload()
-        }
+        if (torBridgeTimer) { clearTimeout(torBridgeTimer); torBridgeTimer = null }
+        torStatus = "connecting"
+        torDetail = "Bootstrapped 100% — verifying exit route…"
+        broadcast()
+        void verifyTorRoute().then((ok) => {
+          if (ok) {
+            for (const t of tabs.filter((x) => x.mode === "tor" && x.url !== "aether://newtab")) {
+              views.get(t.id)?.webContents.reload()
+            }
+          }
+        })
+      } else {
+        torStatus = "starting"
+        torDetail = `Bootstrapping ${torBootstrap}%`
+        broadcast()
       }
-      broadcast()
     }
   }
   torProcess.stdout?.on("data", onData)
   torProcess.stderr?.on("data", onData)
   const proc = torProcess
-  torProcess.on("exit", (code) => { if (torProcess !== proc) return; torProcess = null; torStatus = "offline"; torBootstrap = 0; torDetail = `Tor exited (code ${code}). See tor.log in app data.`; broadcast() })
-  torProcess.on("error", () => { torStatus = "offline"; broadcast() })
+  torProcess.on("exit", (code) => {
+    logStream.end()
+    if (torProcess !== proc) return
+    if (torBridgeTimer) { clearTimeout(torBridgeTimer); torBridgeTimer = null }
+    torProcess = null
+    if (torStatus !== "off") torStatus = "offline"
+    torBootstrap = 0
+    torDetail = `Tor exited (code ${code}). See tor.log in app data.`
+    broadcast()
+  })
+  torProcess.on("error", () => {
+    logStream.end()
+    if (torBridgeTimer) { clearTimeout(torBridgeTimer); torBridgeTimer = null }
+    torStatus = "error"
+    torDetail = "Failed to start Tor process"
+    broadcast()
+  })
   return true
 }
-function stopBundledTor() { try { torProcess?.kill() } catch { /* already gone */ } torProcess = null }
+
+function stopBundledTor(setOff = true) {
+  if (torBridgeTimer) { clearTimeout(torBridgeTimer); torBridgeTimer = null }
+  try { torProcess?.kill() } catch { /* already gone */ }
+  torProcess = null
+  if (setOff) {
+    torStatus = "off"
+    torBootstrap = 0
+    torDetail = "Tor disconnected"
+    broadcast()
+  }
+}
+
+async function verifyTorRoute(): Promise<boolean> {
+  try {
+    const ses = await configureSession("tor")
+    const res = await ses.fetch("https://check.torproject.org/api/ip")
+    const data = await res.json() as { IsTor?: boolean; IP?: string }
+    if (data.IsTor) {
+      torStatus = "online"
+      torDetail = `Connected to Tor network${data.IP ? ` (exit ${data.IP})` : ""}${settings.torOverVpn && vpnStatus === "online" ? " via VPN" : ""}`
+      notice = "Tor verified. Tor tabs are routing through the Tor network."
+      broadcast()
+      return true
+    }
+    torStatus = "error"
+    torDetail = "Proxy responded, but check.torproject.org did not confirm Tor exit"
+    notice = torDetail
+    broadcast()
+    return false
+  } catch {
+    if (!torProcess && !bundledTorPath()) torStatus = "offline"
+    else if (torStatus === "connecting") torStatus = "error"
+    torDetail = bundledTorPath()
+      ? `Tor verification failed (${torBootstrap}% bootstrapped).`
+      : `Tor is not reachable at ${settings.torHost}:${settings.torPort}.`
+    broadcast()
+    return false
+  }
+}
+
+function sendTorNewNym(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port: BUNDLED_TOR_CONTROL_PORT })
+    socket.setTimeout(3000)
+    let buf = ""
+    socket.once("connect", () => {
+      socket.write("AUTHENTICATE\r\nSIGNAL NEWNYM\r\nQUIT\r\n")
+    })
+    socket.on("data", (d) => { buf += d.toString() })
+    socket.once("close", () => resolve(buf.includes("250 OK")))
+    socket.once("timeout", () => { socket.destroy(); resolve(false) })
+    socket.once("error", () => resolve(false))
+  })
+}
 
 
-// ---- Free VPN: Cloudflare WARP over WireGuard via bundled sing-box ----
-// Registers a free WARP device (no account, no payment), then runs a local
-// SOCKS5 inbound that only VPN-mode tabs use. Fail closed: if the tunnel
-// is down, VPN tabs get no connection instead of leaking direct traffic.
+// ---- VPN: Cloudflare WARP or imported WireGuard via bundled sing-box ----
 function singboxPath(): string | null {
   const exe = process.platform === "win32" ? "sing-box.exe" : "sing-box"
   const candidates = [
@@ -997,15 +1092,36 @@ function singboxPath(): string | null {
   return candidates.find((c) => fs.existsSync(c)) || null
 }
 
-interface WarpAccount { privateKey: string; addressV4: string; addressV6: string; peerPublicKey: string; endpoint: string; reserved?: number[] }
+interface WarpAccount { privateKey: string; encryptedPrivateKey?: string; addressV4: string; addressV6: string; peerPublicKey: string; endpoint: string; reserved?: number[] }
+
+function sealSecret(plain: string): { plain?: string; encrypted?: string } {
+  try {
+    if (safeStorage.isEncryptionAvailable()) {
+      return { encrypted: safeStorage.encryptString(plain).toString("base64") }
+    }
+  } catch { /* fallback below */ }
+  return { plain }
+}
+
+function unsealSecret(plain?: string, encrypted?: string): string {
+  if (encrypted) {
+    try {
+      if (safeStorage.isEncryptionAvailable()) {
+        return safeStorage.decryptString(Buffer.from(encrypted, "base64"))
+      }
+    } catch { /* ignore */ }
+  }
+  return plain || ""
+}
 
 async function registerWarp(): Promise<WarpAccount> {
   const accountPath = path.join(app.getPath("userData"), "warp-account.json")
   try {
-    const saved = JSON.parse(fs.readFileSync(accountPath, "utf8"))
-    // Accounts saved before reserved bytes were stored cannot route WARP
-    // traffic; register a fresh free device instead of reusing them.
-    if (Array.isArray(saved.reserved) && saved.reserved.length === 3) return saved
+    const saved = JSON.parse(fs.readFileSync(accountPath, "utf8")) as WarpAccount
+    const key = unsealSecret(saved.privateKey, saved.encryptedPrivateKey)
+    if (key && Array.isArray(saved.reserved) && saved.reserved.length === 3) {
+      return { ...saved, privateKey: key }
+    }
   } catch { /* register below */ }
   const { publicKey, privateKey } = generateKeyPairSync("x25519")
   const pubRaw = (publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32)
@@ -1026,7 +1142,6 @@ async function registerWarp(): Promise<WarpAccount> {
   })
   if (!res.ok) throw new Error(`WARP registration failed (${res.status})`)
   const data: any = await res.json()
-  // Enable WARP on the freshly registered free device.
   await fetch(`https://api.cloudflareclient.com/v0a2158/reg/${data.id}`, {
     method: "PATCH",
     headers: {
@@ -1037,110 +1152,197 @@ async function registerWarp(): Promise<WarpAccount> {
     },
     body: JSON.stringify({ warp_enabled: true }),
   }).catch(() => undefined)
-  const account: WarpAccount = {
-    privateKey: privRaw.toString("base64"),
+  const rawPrivB64 = privRaw.toString("base64")
+  const sealed = sealSecret(rawPrivB64)
+  const persisted: any = {
+    ...(sealed.encrypted ? { encryptedPrivateKey: sealed.encrypted } : { privateKey: sealed.plain }),
     addressV4: data.config.interface.addresses.v4,
     addressV6: data.config.interface.addresses.v6,
     peerPublicKey: data.config.peers[0].public_key,
-    // WARP peers drop traffic unless the 3 reserved bytes from client_id
-    // are sent in the WireGuard header (what the official client does).
     reserved: [...Buffer.from(String(data.config.client_id || ""), "base64").subarray(0, 3)],
     endpoint: (data.config.peers[0].endpoint.v4 || "162.159.192.2:0").replace(/:0$/, ":2408"),
   }
   fs.mkdirSync(path.dirname(accountPath), { recursive: true })
-  fs.writeFileSync(accountPath, JSON.stringify(account, null, 2), { mode: 0o600 })
-  return account
+  fs.writeFileSync(accountPath, JSON.stringify(persisted, null, 2), { mode: 0o600 })
+  return { ...persisted, privateKey: rawPrivB64 }
 }
 
 async function fetchWarpTrace(ses: Session): Promise<string> {
-  // A dead tunnel must fail in seconds, not hang each port retry for minutes.
   return Promise.race([
     ses.fetch("https://www.cloudflare.com/cdn-cgi/trace").then((r) => r.text()).catch(() => ""),
     new Promise<string>((resolve) => setTimeout(() => resolve(""), 8000)),
   ])
 }
+
+async function spawnSingBox(exe: string, configPath: string): Promise<ChildProcess> {
+  if (warpProcess && !warpProcess.killed) {
+    const old = warpProcess
+    warpProcess = null
+    await new Promise<void>((resolve) => {
+      const done = () => resolve()
+      old.once("exit", done)
+      try { old.kill() } catch { resolve() }
+      setTimeout(done, 800)
+    })
+  }
+  const logStream = fs.createWriteStream(path.join(app.getPath("userData"), "vpn.log"), { flags: "a" })
+  const proc = spawn(exe, ["run", "-c", configPath], { windowsHide: true })
+  warpProcess = proc
+  proc.stdout?.pipe(logStream); proc.stderr?.pipe(logStream)
+  proc.on("exit", () => {
+    logStream.end()
+    if (warpProcess !== proc) return
+    warpProcess = null
+    if (vpnStatus === "online") {
+      vpnStatus = "offline"
+      vpnConnectedAt = null
+      vpnExitIp = undefined
+      vpnDetail = "VPN tunnel stopped"
+      broadcast()
+    }
+  })
+  return proc
+}
+
 let warpStarting: Promise<boolean> | null = null
 function ensureWarp(): Promise<boolean> {
   if (warpProcess && !warpProcess.killed && vpnStatus === "online") return Promise.resolve(true)
   if (warpStarting) return warpStarting
   warpStarting = (async () => {
     const exe = singboxPath()
-    if (!exe) { vpnStatus = "offline"; vpnDetail = "VPN engine (sing-box) missing from build"; broadcast(); return false }
-    vpnStatus = "starting"; vpnDetail = "Connecting free VPN (Cloudflare WARP)…"; broadcast()
+    if (!exe) {
+      vpnStatus = "unconfigured"
+      vpnConnectedAt = null
+      vpnExitIp = undefined
+      vpnDetail = "VPN not configured — sing-box binary missing (run scripts/fetch-vendor.ps1)"
+      broadcast()
+      return false
+    }
+    if (settings.vpnMode === "wireguard" && !customWireGuard) {
+      vpnStatus = "unconfigured"
+      vpnDetail = "Import a WireGuard .conf file to connect"
+      broadcast()
+      return false
+    }
+    vpnStatus = "starting"
+    vpnDetail = settings.vpnMode === "wireguard"
+      ? `Connecting WireGuard (${settings.wireguardConfName || "custom"})…`
+      : "Connecting free VPN (Cloudflare WARP)…"
+    broadcast()
     try {
-      const account = await registerWarp()
-      const [endpointHost, endpointPort] = account.endpoint.split(":")
-      const config = {
-        log: { level: "warn" },
-        dns: { servers: [{ tag: "dns", address: "1.1.1.1", detour: "warp" }], final: "dns" },
-        inbounds: [{ type: "socks", tag: "socks-in", listen: "127.0.0.1", listen_port: WARP_SOCKS_PORT }],
-        endpoints: [{
-          type: "wireguard", tag: "warp", mtu: 1280,
-          address: [`${account.addressV4}/32`, `${account.addressV6}/128`],
-          private_key: account.privateKey,
-          peers: [{
-            address: endpointHost, port: Number(endpointPort || 2408),
-            public_key: account.peerPublicKey,
-            allowed_ips: ["0.0.0.0/0", "::/0"],
-            reserved: account.reserved && account.reserved.length === 3 ? account.reserved : [0, 0, 0],
-            persistent_keepalive_interval: 25,
+      let config: any
+      if (settings.vpnMode === "wireguard" && customWireGuard) {
+        const wg = customWireGuard
+        config = {
+          log: { level: "warn" },
+          dns: { servers: [{ tag: "dns", address: wg.dns || "1.1.1.1", detour: "wg" }], final: "dns" },
+          inbounds: [{ type: "socks", tag: "socks-in", listen: "127.0.0.1", listen_port: WARP_SOCKS_PORT }],
+          endpoints: [{
+            type: "wireguard", tag: "wg", mtu: wg.mtu,
+            address: wg.addressV6 ? [wg.addressV4, wg.addressV6] : [wg.addressV4],
+            private_key: wg.privateKey,
+            peers: [{
+              address: wg.endpointHost, port: wg.endpointPort,
+              public_key: wg.peerPublicKey,
+              ...(wg.presharedKey ? { pre_shared_key: wg.presharedKey } : {}),
+              allowed_ips: wg.allowedIps,
+              persistent_keepalive_interval: 25,
+            }],
           }],
-        }],
-        outbounds: [{ type: "direct", tag: "direct" }],
-        route: { final: "warp", auto_detect_interface: true },
+          outbounds: [{ type: "direct", tag: "direct" }],
+          route: { final: "wg", auto_detect_interface: true },
+        }
+      } else {
+        const account = await registerWarp()
+        const [endpointHost, endpointPort] = account.endpoint.split(":")
+        config = {
+          log: { level: "warn" },
+          dns: { servers: [{ tag: "dns", address: "1.1.1.1", detour: "warp" }], final: "dns" },
+          inbounds: [{ type: "socks", tag: "socks-in", listen: "127.0.0.1", listen_port: WARP_SOCKS_PORT }],
+          endpoints: [{
+            type: "wireguard", tag: "warp", mtu: 1280,
+            address: [`${account.addressV4}/32`, `${account.addressV6}/128`],
+            private_key: account.privateKey,
+            peers: [{
+              address: endpointHost, port: Number(endpointPort || 2408),
+              public_key: account.peerPublicKey,
+              allowed_ips: ["0.0.0.0/0", "::/0"],
+              reserved: account.reserved && account.reserved.length === 3 ? account.reserved : [0, 0, 0],
+              persistent_keepalive_interval: 25,
+            }],
+          }],
+          outbounds: [{ type: "direct", tag: "direct" }],
+          route: { final: "warp", auto_detect_interface: true },
+        }
       }
+
       const configPath = path.join(app.getPath("userData"), "singbox-warp.json")
       fs.writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 })
-      if (warpProcess && !warpProcess.killed) warpProcess.kill()
-      warpProcess = spawn(exe, ["run", "-c", configPath], { windowsHide: true })
-      const logStream = fs.createWriteStream(path.join(app.getPath("userData"), "vpn.log"), { flags: "a" })
-      warpProcess.stdout?.pipe(logStream); warpProcess.stderr?.pipe(logStream)
-      const proc = warpProcess
-      warpProcess.on("exit", () => { if (warpProcess !== proc) return; warpProcess = null; if (vpnStatus === "online") { vpnStatus = "offline"; vpnDetail = "VPN tunnel stopped"; broadcast() } })
-      // Wait for SOCKS listener, then verify traffic really exits via WARP.
+      await spawnSingBox(exe, configPath)
+
       for (let i = 0; i < 30; i++) {
         if (await tcpCheck("127.0.0.1", WARP_SOCKS_PORT, 700)) break
         await new Promise((r) => setTimeout(r, 500))
       }
       const ses = await configureSession("vpn")
       let trace = await fetchWarpTrace(ses)
-      // Some networks block UDP 2408; retry WARP on its alternate ports.
-      for (const altPort of [500, 1701, 4500]) {
-        if (/warp=(on|plus)/.test(trace)) break
-        vpnDetail = `Retrying free VPN on port ${altPort}…`; broadcast()
-        ;(config.endpoints[0].peers[0] as any).port = altPort
-        fs.writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 })
-        if (warpProcess && !warpProcess.killed) warpProcess.kill()
-        await new Promise((r) => setTimeout(r, 600))
-        warpProcess = spawn(exe, ["run", "-c", configPath], { windowsHide: true })
-        warpProcess.stdout?.pipe(logStream); warpProcess.stderr?.pipe(logStream)
-        await new Promise((r) => setTimeout(r, 3500))
-        trace = await fetchWarpTrace(ses)
+      if (settings.vpnMode === "free") {
+        for (const altPort of [500, 1701, 4500]) {
+          if (/warp=(on|plus)/.test(trace)) break
+          vpnDetail = `Retrying free VPN on port ${altPort}…`; broadcast()
+          config.endpoints[0].peers[0].port = altPort
+          fs.writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 })
+          await spawnSingBox(exe, configPath)
+          await new Promise((r) => setTimeout(r, 3500))
+          trace = await fetchWarpTrace(ses)
+        }
       }
-      if (/warp=(on|plus)/.test(trace)) {
+
+      const verified = settings.vpnMode === "wireguard" ? /ip=([^\n]+)/.test(trace) : /warp=(on|plus)/.test(trace)
+      if (verified) {
         vpnStatus = "online"
-        const ip = trace.match(/ip=([^\n]+)/)?.[1] || ""
-        vpnDetail = `Free VPN connected (Cloudflare WARP${ip ? `, exit ${ip}` : ""})`
-        notice = "Free VPN connected (Cloudflare WARP). VPN tabs are tunnelled."
+        vpnConnectedAt = Date.now()
+        vpnExitIp = trace.match(/ip=([^\n]+)/)?.[1] || undefined
+        vpnDetail = settings.vpnMode === "wireguard"
+          ? `WireGuard connected${vpnExitIp ? ` (exit ${vpnExitIp})` : ""}`
+          : `Free VPN connected (Cloudflare WARP${vpnExitIp ? `, exit ${vpnExitIp}` : ""})`
+        notice = `${vpnDetail}. VPN tabs are tunnelled.`
         for (const t of tabs.filter((x) => x.mode === "vpn" && x.url !== "aether://newtab")) {
           views.get(t.id)?.webContents.reload()
         }
       } else {
-        vpnStatus = "offline"
-        vpnDetail = "VPN tunnel started but verification failed — check vpn.log. VPN tabs stay blocked (no leak)."
+        vpnStatus = "error"
+        vpnConnectedAt = null
+        vpnExitIp = undefined
+        vpnDetail = "VPN tunnel started but route verification failed — check vpn.log. VPN tabs stay blocked (no leak)."
       }
       broadcast()
       return vpnStatus === "online"
     } catch (err: any) {
-      vpnStatus = "offline"
-      vpnDetail = `Free VPN failed: ${err?.message || err}`
+      vpnStatus = "error"
+      vpnConnectedAt = null
+      vpnExitIp = undefined
+      vpnDetail = `VPN failed: ${err?.message || err}`
       broadcast()
       return false
     } finally { warpStarting = null }
   })()
   return warpStarting
 }
-function stopWarp() { try { warpProcess?.kill() } catch { /* gone */ } warpProcess = null }
+
+function stopWarp(updateUi = true) {
+  try { warpProcess?.kill() } catch { /* gone */ }
+  warpProcess = null
+  vpnConnectedAt = null
+  vpnExitIp = undefined
+  if (updateUi) {
+    vpnStatus = settings.vpnMode === "custom"
+      ? (settings.vpnHost ? "offline" : "unconfigured")
+      : (singboxPath() ? "offline" : "unconfigured")
+    vpnDetail = vpnStatus === "unconfigured" ? "Not configured" : "VPN disconnected"
+    broadcast()
+  }
+}
 
 // ---- Muse AI sidebar (right dock, sign in with your Muse account) ----
 async function ensureAiView(): Promise<WebContentsView> {
@@ -1169,14 +1371,43 @@ function tcpCheck(host: string, port: number, timeout = 1800): Promise<boolean> 
 }
 
 async function refreshNetworkStatus(startTor = false) {
-  if (bundledTorPath()) { if (startTor && !torProcess) ensureBundledTor() }
-  else torStatus = (await tcpCheck(settings.torHost, settings.torPort)) ? "online" : "offline"
+  if (bundledTorPath()) {
+    if (startTor && !torProcess) ensureBundledTor()
+    else if (!torProcess && torStatus === "unknown") { torStatus = "off"; torDetail = "Tor ready (click Connect to start)" }
+  } else {
+    const ok = await tcpCheck(settings.torHost, settings.torPort)
+    torStatus = ok ? "online" : "off"
+    torDetail = ok ? `External Tor listening on ${settings.torHost}:${settings.torPort}` : "Bundled Tor missing; external Tor not detected"
+  }
   if (settings.vpnMode === "custom") {
-    vpnStatus = !settings.vpnHost ? "offline"
-      : (await tcpCheck(settings.vpnHost, settings.vpnPort)) ? "online" : "offline"
-    vpnDetail = settings.vpnHost ? `Custom gateway ${settings.vpnHost}:${settings.vpnPort}` : "Custom gateway not configured"
-  } else if (tabs.some((t) => t.mode === "vpn") || vpnStatus === "online") {
-    void ensureWarp()
+    if (!settings.vpnHost) {
+      vpnStatus = "unconfigured"
+      vpnDetail = "Custom gateway not configured"
+    } else {
+      const ok = await tcpCheck(settings.vpnHost, settings.vpnPort)
+      vpnStatus = ok ? "online" : "offline"
+      vpnDetail = ok ? `Custom gateway ${settings.vpnHost}:${settings.vpnPort}` : `Custom gateway ${settings.vpnHost}:${settings.vpnPort} unreachable`
+    }
+  } else if (settings.vpnMode === "wireguard") {
+    if (!singboxPath()) {
+      vpnStatus = "unconfigured"
+      vpnDetail = "VPN not configured — sing-box binary missing"
+    } else if (!customWireGuard) {
+      vpnStatus = "unconfigured"
+      vpnDetail = "No WireGuard .conf imported"
+    } else if (tabs.some((t) => t.mode === "vpn") || vpnStatus === "online") {
+      void ensureWarp()
+    }
+  } else {
+    if (!singboxPath()) {
+      vpnStatus = "unconfigured"
+      vpnDetail = "VPN not configured — sing-box binary missing (run scripts/fetch-vendor.ps1)"
+    } else if (tabs.some((t) => t.mode === "vpn") || vpnStatus === "online") {
+      void ensureWarp()
+    } else if (vpnStatus === "unconfigured") {
+      vpnStatus = "offline"
+      vpnDetail = "Free VPN ready (Cloudflare WARP)"
+    }
   }
   broadcast()
 }
@@ -1409,9 +1640,36 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
     }
     case "check-network": await refreshNetworkStatus(true); return { torStatus, vpnStatus }
     case "test-vpn": {
-      if (settings.vpnMode === "free") await ensureWarp()
+      if (settings.vpnMode === "free" || settings.vpnMode === "wireguard") await ensureWarp()
       else await refreshNetworkStatus()
       notice = vpnDetail; broadcast(); return vpnStatus
+    }
+    case "disconnect-vpn": {
+      stopWarp(true)
+      notice = "VPN disconnected"
+      broadcast(); return vpnStatus
+    }
+    case "import-wireguard-conf": {
+      if (!win) return false
+      const res = await dialog.showOpenDialog(win, {
+        title: "Import WireGuard configuration (.conf)",
+        properties: ["openFile"],
+        filters: [{ name: "WireGuard Config", extensions: ["conf"] }],
+      })
+      if (res.canceled || !res.filePaths[0]) return false
+      const parsed = parseWireGuardConf(fs.readFileSync(res.filePaths[0], "utf8"))
+      if (!parsed) {
+        notice = "Invalid WireGuard .conf file"
+        broadcast(); return false
+      }
+      customWireGuard = parsed
+      settings.vpnMode = "wireguard"
+      settings.wireguardConfName = path.basename(res.filePaths[0])
+      await configureSession("vpn")
+      vpnStatus = singboxPath() ? "offline" : "unconfigured"
+      vpnDetail = `Imported ${settings.wireguardConfName} (${parsed.endpointHost}:${parsed.endpointPort})`
+      notice = `WireGuard config imported: ${settings.wireguardConfName}`
+      broadcast(); return true
     }
     case "toggle-ai": {
       aiOpen = payload.open !== undefined ? !!payload.open : !aiOpen
@@ -1432,18 +1690,46 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
       layoutViews(); broadcast(); return true
     }
     case "test-tor": {
-      ensureBundledTor()
-      try {
-        const ses = await configureSession("tor")
-        const res = await ses.fetch("https://check.torproject.org/api/ip")
-        const data = await res.json() as { IsTor?: boolean; IP?: string }
-        notice = data.IsTor ? `Tor verified. Exit IP: ${data.IP}` : "Connected through proxy, but Tor check did not confirm Tor."
-        torStatus = "online"
-      } catch {
-        if (!torProcess) torStatus = "offline"
-        notice = bundledTorPath() ? `Bundled Tor is still connecting (${torBootstrap}%). Wait a few seconds and verify again.` : `Tor is not reachable at ${settings.torHost}:${settings.torPort}. Start Tor Browser or the Tor service, then try again.`
-      }
+      if (bundledTorPath()) ensureBundledTor()
+      await verifyTorRoute()
+      return torStatus
+    }
+    case "disconnect-tor": {
+      stopBundledTor(true)
+      notice = "Tor disconnected"
       broadcast(); return torStatus
+    }
+    case "tor-new-identity": {
+      const ok = await sendTorNewNym()
+      if (ok) {
+        const ses = await configureSession("tor")
+        await ses.clearStorageData()
+        notice = "New Tor identity requested and Tor storage cleared"
+      } else {
+        notice = "New Tor identity unavailable — start bundled Tor first"
+      }
+      broadcast(); return ok
+    }
+    case "toggle-site-shield": {
+      const targetUrl = String(payload.url || tab?.url || "")
+      if (!/^https?:/.test(targetUrl)) return false
+      settings.shieldExceptions = toggleHostException(settings.shieldExceptions || [], targetUrl)
+      const paused = !isShieldActiveForUrl(settings.shield, targetUrl, settings.shieldExceptions)
+      notice = paused ? `Shield paused for ${hostName(targetUrl)}` : `Shield active for ${hostName(targetUrl)}`
+      view?.webContents.reload()
+      broadcast(); return true
+    }
+    case "update-filters": {
+      await initAdblocker(true)
+      notice = adblockReady ? "Filter lists updated" : "Could not reach filter update servers — built-in list active"
+      broadcast(); return adblockReady
+    }
+    case "report-site-breakage": {
+      const host = hostName(String(payload.url || tab?.url || ""))
+      const report = `Aether Site Breakage Report\nHost: ${host}\nMode: ${tab?.mode || "standard"}\nShield: ${settings.shield ? "on" : "off"}\nLists ready: ${adblockReady}\nBlocked count: ${tab?.blocked || 0}`
+      clipboard.writeText(report)
+      notice = `Copied safe diagnostic summary for ${host} (no cookies or history included)`
+      broadcast(); return true
     }
     case "new-workspace": {
       const ws = { id: randomUUID(), name: payload.name || "Workspace", color: payload.color || "#737373" }
@@ -1807,7 +2093,7 @@ else {
       if (!isValidIpcAction(action, payload)) return false
       return handleAction(action, payload)
     })
-    app.on("before-quit", () => { stopBundledTor(); stopWarp() })
+    app.on("before-quit", () => { stopBundledTor(false); stopWarp(false) })
     app.on("certificate-error", (event, _wc, url, _error, _cert, callback) => {
       event.preventDefault()
       notice = `Blocked insecure certificate for ${url}`
@@ -1823,5 +2109,5 @@ else {
     await createWindow()
     app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) void createWindow() })
   })
-  app.on("window-all-closed", () => { stopBundledTor(); stopWarp(); saveStore(); if (process.platform !== "darwin") app.quit() })
+  app.on("window-all-closed", () => { stopBundledTor(false); stopWarp(false); saveStore(); if (process.platform !== "darwin") app.quit() })
 }

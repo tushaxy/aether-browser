@@ -36,7 +36,8 @@ export interface Settings {
   verticalTabs: boolean; bookmarksBar: boolean; shield: boolean
   httpsUpgrade: boolean; blockThirdPartyCookies: boolean; memorySaver: boolean
   torHost: string; torPort: number
-  vpnType: "socks5" | "http" | "https"; vpnHost: string; vpnPort: number; vpnMode: "free" | "custom"; uiVersion: number; extensions: string[]
+  vpnType: "socks5" | "http" | "https"; vpnHost: string; vpnPort: number; vpnMode: "free" | "custom" | "wireguard"; uiVersion: number; extensions: string[]
+  wireguardConfName?: string; torOverVpn: boolean; shieldExceptions: string[]
   extensionItems: ExtensionItem[]; installedApps: InstalledApp[]
   sitePermissions: Record<string, Record<string, "allow" | "deny">>
   fontSize: number; hardwareAcceleration: boolean; batterySaver: boolean
@@ -52,9 +53,9 @@ export interface BrowserState {
   settings: Settings; resolvedTheme: "black" | "white"
   findResult: { activeMatchOrdinal: number; matches: number } | null
   canReopenClosed: boolean
-  torStatus: "unknown" | "starting" | "online" | "offline"; torBootstrap: number; torDetail: string
-  vpnStatus: "unconfigured" | "starting" | "online" | "offline"; vpnDetail: string
-  adblockReady: boolean; aiOpen: boolean
+  torStatus: "off" | "unknown" | "starting" | "connecting" | "online" | "reconnecting" | "offline" | "error"; torBootstrap: number; torDetail: string
+  vpnStatus: "unconfigured" | "starting" | "online" | "offline" | "error"; vpnDetail: string; vpnConnectedAt: number | null; vpnExitIp?: string
+  adblockReady: boolean; adblockUpdatedAt: number | null; aiOpen: boolean
   notice: string; reader: { title: string; text: string; url: string } | null
   platform: string; version: string
   versions: { electron: string; chrome: string; node: string }

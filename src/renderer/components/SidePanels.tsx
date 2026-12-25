@@ -1,12 +1,14 @@
 import { useState, type RefObject } from "react"
 import {
   AlertTriangle, BookOpen, Bookmark, Camera, Clock3, CreditCard, Crown, Download,
-  ExternalLink, Pin, Printer, Trash2, Upload, X,
+  ExternalLink, Pin, Printer, RefreshCw, Trash2, Upload, X,
 } from "lucide-react"
 import type { BrowserState, Mode, TabState } from "../types"
 import { DownloadsPanel } from "./DownloadsPanel"
+import { NetworkPanel } from "./NetworkPanel"
+import { isShieldActiveForUrl } from "../../main/network"
 
-export type Panel = "none" | "history" | "bookmarks" | "downloads" | "settings" | "shield" | "notes" | "ai" | "premium"
+export type Panel = "none" | "history" | "bookmarks" | "downloads" | "settings" | "shield" | "network" | "notes" | "ai" | "premium"
 
 function hostOf(url: string) {
   try { return new URL(url).hostname } catch { return url }
@@ -85,18 +87,39 @@ export function SidePanelContent({
     )
   }
 
+  if (panel === "network") {
+    return <NetworkPanel state={state} activeTab={activeTab} invoke={invoke} />
+  }
+
   if (panel === "shield") {
     const siteOrigin = originOf(activeTab.url)
     const perms = siteOrigin ? (state.settings.sitePermissions?.[siteOrigin] || {}) : {}
+    const shieldOnSite = isShieldActiveForUrl(state.settings.shield, activeTab.url, state.settings.shieldExceptions || [])
     return (
       <div className="panel-body shield-panel">
         <div className="score">{Math.max(40, 100 - activeTab.blocked * 2)}<small>privacy score</small></div>
         <Row label="Site" value={hostOf(activeTab.url)} />
+        <Row label="Shield on this site" value={shieldOnSite ? "Active" : "Paused"} />
         <Row label="Mode" value={modeMeta[activeTab.mode].label} />
         <Row label="Connection" value={activeTab.url.startsWith("https://") ? "Encrypted HTTPS" : "Not HTTPS"} />
         <Row label="Ads & trackers blocked" value={String(activeTab.blocked)} />
-        <Row label="Shields" value={state.adblockReady ? "EasyList + uBlock lists active" : "Built-in list (lists loading…)"} />
+        <Row label="Filter lists" value={state.adblockReady ? "EasyList + uBlock + EasyPrivacy" : "Built-in tracker list"} />
+        <Row label="Last updated" value={state.adblockUpdatedAt ? new Date(state.adblockUpdatedAt).toLocaleDateString() : "Not cached"} />
         <Row label="Zoom" value={`${Math.round(activeTab.zoom * 100)}%`} />
+        <div className="row-actions" style={{ marginTop: 10 }}>
+          {/^https?:/.test(activeTab.url) && (
+            <button onClick={() => invoke("toggle-site-shield", { url: activeTab.url })}>
+              {shieldOnSite ? "Pause Shield on site" : "Resume Shield on site"}
+            </button>
+          )}
+          <button onClick={() => invoke("update-filters")}><RefreshCw size={12} /> Update filters</button>
+          {/^https?:/.test(activeTab.url) && (
+            <button onClick={() => invoke("report-site-breakage", { url: activeTab.url })}>Report broken site</button>
+          )}
+        </div>
+        <p className="hint" style={{ marginTop: 8 }}>
+          First-party or server-stitched ads may not be removable on every site; Aether never bypasses DRM or paid subscriptions.
+        </p>
         {siteOrigin && (
           <div className="perm-box">
             <strong>Site permissions ({hostOf(activeTab.url)})</strong>

@@ -1,11 +1,12 @@
 declare const document: any
+declare const location: any
 // Aether Shields scriptlet layer (runs before page scripts via
-// session.registerPreloadScript). Injects a main-world script that prunes
-// ad fields from JSON responses — the same technique uBlock Origin / Brave
-// use so YouTube never even receives ad placements — plus instant ad
-// hiding/skipping as a safety net. The user should never see an ad.
+// session.registerPreloadScript). Scoped strictly to YouTube hosts so other
+// sites incur zero JSON.parse/DOM-polling overhead.
 const MAIN_WORLD = `(() => {
   if (window.__aetherShields) return;
+  const host = (window.location && window.location.hostname) || "";
+  if (!/(^|\\.)youtube\\.com$/.test(host) && host !== "youtu.be") return;
   window.__aetherShields = true;
   const AD_KEYS = ["adPlacements","playerAds","adSlots","adBreakHeartbeatParams"];
   const prune = (obj, depth) => {
@@ -29,7 +30,6 @@ const MAIN_WORLD = `(() => {
     } catch (e) {}
     return result;
   };
-  // Prune ytInitialPlayerResponse if defined after us
   try {
     let stored;
     Object.defineProperty(window, "ytInitialPlayerResponse", {
@@ -38,8 +38,6 @@ const MAIN_WORLD = `(() => {
       set(v) { stored = prune(v, 0); },
     });
   } catch (e) {}
-  // Safety net: hide + instantly skip any ad that still slips through,
-  // so it is never visible or audible to the user.
   const tick = () => {
     try {
       const player = document.querySelector(".html5-video-player");
@@ -63,14 +61,17 @@ const MAIN_WORLD = `(() => {
         .forEach((b) => b.click());
     } catch (e) {}
   };
-  setInterval(tick, 120);
+  setInterval(tick, 180);
 })();`
 
 try {
-  const script = document.createElement("script")
-  script.textContent = MAIN_WORLD
-  ;(document.head || document.documentElement).appendChild(script)
-  script.remove()
+  const host = (typeof location !== "undefined" && location.hostname) || ""
+  if (/(^|\.)youtube\.com$/.test(host) || host === "youtu.be") {
+    const script = document.createElement("script")
+    script.textContent = MAIN_WORLD
+    ;(document.head || document.documentElement).appendChild(script)
+    script.remove()
+  }
 } catch {
-  /* page not ready; cosmetic + network layers still apply */
+  /* CSP/page not ready; network + cosmetic layers still apply */
 }
