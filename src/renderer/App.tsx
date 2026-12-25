@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AnimatePresence, MotionConfig, motion } from "motion/react"
 import {
   AlertTriangle, ArrowLeft, ArrowRight, BookOpen, ChevronDown, Columns2, Command,
@@ -8,7 +8,9 @@ import {
 } from "lucide-react"
 import type { BrowserState, Mode, TabState } from "./types"
 import { NewTabPage } from "./components/NewTabPage"
-import { SidePanelContent, type Panel } from "./components/SidePanels"
+import type { Panel } from "./components/SidePanels"
+
+const SidePanelContent = lazy(() => import("./components/SidePanels").then((m) => ({ default: m.SidePanelContent })))
 
 const invoke = (action: string, payload?: unknown) => window.aether.invoke(action, payload)
 
@@ -233,8 +235,8 @@ export default function App() {
   )
 
   return (
-    <MotionConfig reducedMotion="user">
-      <div className={`shell density-${state.settings.density}`} data-theme={effectiveTheme} style={{ ["--accent" as any]: effectiveAccent }}>
+    <MotionConfig reducedMotion={state.settings.lowResourceMode ? "always" : "user"}>
+      <div className={`shell density-${state.settings.density}${state.settings.lowResourceMode ? " low-resource" : ""}`} data-theme={effectiveTheme} style={{ ["--accent" as any]: effectiveAccent }}>
         {state.settings.verticalTabs && (
           <aside ref={sidebarRef} className="sidebar">
             <div className="brand drag">
@@ -438,17 +440,19 @@ export default function App() {
                 <strong>{panel === "ai" ? "Muse AI" : panel[0].toUpperCase() + panel.slice(1)}</strong>
                 <button className="icon-btn" aria-label="Close panel" onClick={() => { if (panel === "ai") invoke("toggle-ai", { open: false }); setPanel("none") }}><X size={16} /></button>
               </div>
-              <SidePanelContent
-                panel={panel}
-                state={state}
-                activeTab={activeTab}
-                notes={notes}
-                setNotes={setNotes}
-                go={go}
-                invoke={invoke}
-                modeMeta={MODE_META}
-                aiHeadRef={aiHeadRef}
-              />
+              <Suspense fallback={<div className="panel-body"><p className="hint">Loading…</p></div>}>
+                <SidePanelContent
+                  panel={panel}
+                  state={state}
+                  activeTab={activeTab}
+                  notes={notes}
+                  setNotes={setNotes}
+                  go={go}
+                  invoke={invoke}
+                  modeMeta={MODE_META}
+                  aiHeadRef={aiHeadRef}
+                />
+              </Suspense>
             </motion.aside>
           )}
         </AnimatePresence>

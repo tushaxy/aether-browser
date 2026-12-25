@@ -846,3 +846,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   width: 30px; height: 30px; border-radius: 50%; border: 0;
   background: var(--inverse); color: var(--inverse-text); display: grid; place-items: center;
 }
+.low-resource *, .low-resource *::before, .low-resource *::after {
+  animation-duration: .001ms !important; transition-duration: .001ms !important;
+}

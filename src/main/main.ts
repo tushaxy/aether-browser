@@ -112,6 +112,7 @@ interface Settings {
   fontSize: number
   hardwareAcceleration: boolean
   batterySaver: boolean
+  lowResourceMode: boolean
   doNotTrack: boolean
   askDownloadLocation: boolean
   language: string
@@ -154,6 +155,7 @@ const DEFAULT_SETTINGS: Settings = {
   fontSize: 16,
   hardwareAcceleration: true,
   batterySaver: true,
+  lowResourceMode: false,
   doNotTrack: true,
   askDownloadLocation: false,
   language: "en-IN",
@@ -263,19 +265,35 @@ function loadStore() {
   }
 }
 
+let saveInFlight = false
+function buildStoreJson() {
+  return JSON.stringify({
+    settings, bookmarks, history: history.slice(0, 2000),
+    downloads: downloads.slice(0, 200), workspaces, activeWorkspaceId,
+    sessionTabs: tabs.filter((t) => t.mode !== "private"),
+    activeTabId,
+  }, null, 2)
+}
+
 function saveStore() {
   if (saveTimer) clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
-    try {
-      fs.mkdirSync(path.dirname(storePath()), { recursive: true })
-      fs.writeFileSync(storePath(), JSON.stringify({
-        settings, bookmarks, history: history.slice(0, 2000),
-        downloads: downloads.slice(0, 200), workspaces, activeWorkspaceId,
-        sessionTabs: tabs.filter((t) => t.mode !== "private"),
-        activeTabId,
-      }, null, 2))
-    } catch { /* ignore */ }
-  }, 250)
+    if (saveInFlight) return
+    saveInFlight = true
+    const target = storePath()
+    void fs.promises.mkdir(path.dirname(target), { recursive: true })
+      .then(() => fs.promises.writeFile(target, buildStoreJson()))
+      .catch(() => undefined)
+      .finally(() => { saveInFlight = false })
+  }, 500)
+}
+
+function saveStoreSync() {
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null }
+  try {
+    fs.mkdirSync(path.dirname(storePath()), { recursive: true })
+    fs.writeFileSync(storePath(), buildStoreJson())
+  } catch { /* ignore */ }
 }
 
 function currentResolvedTheme() {
@@ -709,9 +727,16 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
     }
   })
   wc.on("did-navigate-in-page", update)
-  wc.on("dom-ready", () => injectCosmetics(tab, wc))
-  wc.on("did-finish-load", () => {
+  let lastCosmeticUrl = ""
+  const applyDomCosmetics = () => {
+    const u = wc.getURL()
+    if (u && u === lastCosmeticUrl) return
+    lastCosmeticUrl = u
     injectCosmetics(tab, wc)
+  }
+  wc.on("dom-ready", applyDomCosmetics)
+  wc.on("did-finish-load", () => {
+    applyDomCosmetics()
     void detectPwaManifest(tab, wc)
   })
   wc.on("media-started-playing", update)
@@ -849,9 +874,9 @@ async function activateTab(id: string) {
 }
 
 function maybeHibernate() {
-  if (!settings.memorySaver) return
+  if (!settings.memorySaver && !settings.lowResourceMode) return
   const inactive = tabs.filter((t) => t.id !== activeTabId && t.id !== splitTabId && !t.pinned && !t.audible && !t.hibernated && views.has(t.id))
-  const maxLive = settings.batterySaver ? 4 : 6
+  const maxLive = settings.lowResourceMode ? 2 : settings.batterySaver ? 4 : 6
   inactive.sort((a, b) => a.lastActiveAt - b.lastActiveAt)
   while (inactive.length > maxLive) {
     const tab = inactive.shift()!
@@ -2229,7 +2254,11 @@ async function createWindow() {
       sandbox: true, contextIsolation: true, nodeIntegration: false,
     },
   })
-  win.once("ready-to-show", () => win?.show())
+  const t0 = Date.now()
+  win.once("ready-to-show", () => {
+    if (process.env.AETHER_BENCH) console.log(`AETHER_READY_MS=${Date.now() - t0}`)
+    win?.show()
+  })
   win.on("resize", layoutViews)
   win.on("maximize", layoutViews)
   win.on("unmaximize", layoutViews)
@@ -2351,5 +2380,5 @@ else {
     await createWindow()
     app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) void createWindow() })
   })
-  app.on("window-all-closed", () => { stopBundledTor(false); stopWarp(false); saveStore(); if (process.platform !== "darwin") app.quit() })
+  app.on("window-all-closed", () => { stopBundledTor(false); stopWarp(false); saveStoreSync(); if (process.platform !== "darwin") app.quit() })
 }

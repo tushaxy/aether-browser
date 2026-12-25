@@ -1,148 +1,101 @@
 <div align="center">
 
-# AETHER
+# Aether Browser
 
-### The ad-free browser where every tab picks its own privacy level.
+### A calm, Windows-first Chromium browser with per-tab privacy modes, Aether Shield, Tor/VPN controls, and Muse AI.
 
-**Standard · Private · Free VPN · Tor** — side by side, in one window.
-No ads. No popups. No account. No payment. Muse AI built in.
-
-[![Version](https://img.shields.io/badge/version-0.4.0-black?style=flat-square)](https://github.com/tushaxy/aether-browser/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows-black?style=flat-square)](#download)
-[![License](https://img.shields.io/badge/license-MIT-black?style=flat-square)](LICENSE)
-[![Ads](https://img.shields.io/badge/ads-blocked%20by%20default-black?style=flat-square)](#shields--ad-free-by-default)
-[![Price](https://img.shields.io/badge/price-free%20forever-black?style=flat-square)](#free-vpn)
+**Standard · Private · VPN · Tor** — side by side, in one window.
 
 </div>
 
 ---
 
-## Why Aether?
+## Overview
 
-Every other browser makes you choose: Brave for ad-blocking, Tor Browser for
-anonymity, Opera/Proton for a free VPN, Chrome for AI. Aether puts all of it
-in **one browser, per tab**:
+Aether Browser combines real Chromium rendering (`Electron` + `WebContentsView`) with a restrained, top-tab desktop interface, built-in tracker/ad filtering, isolated per-tab privacy sessions, and a right-side AI companion (**Muse**) under explicit user control.
 
-| | Chrome | Brave | Tor Browser | Opera | **Aether** |
-|---|:---:|:---:|:---:|:---:|:---:|
-| Ad & tracker blocking built in | — | ✅ | — | ✅ | ✅ |
-| YouTube ads skipped | — | ✅ | — | — | ✅ |
-| Tor in a tab | — | window | ✅ | — | ✅ **per tab** |
-| Free VPN, no account | — | paid | — | account | ✅ |
-| Tor + VPN + normal tabs together | — | — | — | — | ✅ |
-| AI sidebar | Gemini | Leo | — | Aria | **Muse** |
-| Fails closed (no IP leak) | — | — | ✅ | — | ✅ |
+- **Real Chromium compatibility:** Each tab runs in a sandboxed `WebContentsView` (`sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`) with modern web, media, and download support.
+- **Top tabs & Safari-inspired restraint:** Pill tabs across the top (or optional vertical sidebar), drag-and-drop reordering, tab context menus, split view, reader mode, find-in-page match counts, and `Light` / `Dark` / `System` themes.
+- **Aether Shield:** `@ghostery/adblocker-electron` (EasyList, EasyPrivacy, uBlock filters cached locally) + per-site allow/block exceptions, breakage diagnostics, and HTTPS upgrade.
+- **Per-tab privacy routing:** Isolated partitions for `Standard`, `Private` (in-memory), `Tor` (in-memory, WebRTC UDP disabled, fail-closed until `check.torproject.org` verification), and `VPN` (Cloudflare WARP or imported WireGuard `.conf` via `sing-box`, or custom proxy — fail-closed).
+- **Muse AI companion:** Collapsible, resizable right-side assistant supporting local **Ollama** (zero API cost), **OpenAI-compatible**, and **Google Gemini** providers with streaming, prompt-injection delimiters, encrypted key storage (`safeStorage`), and explicit confirmation before browser actions.
 
-## Shields — ad-free by default
+---
 
-The main USP. Real filter lists, on from the first launch, no extension:
+## Feature Status Matrix
 
-- **EasyList + EasyPrivacy + uBlock Origin + annoyance lists**
-  (Ghostery engine, cached locally, refreshed weekly)
-- Network-level blocking of ads, trackers, fingerprinters
-- Cosmetic hiding so pages don't show empty ad boxes
-- **Ad popup / popunder blocking** — clicking a link never opens an ad tab
-- **YouTube in-stream ad skipper** on top of list blocking
-- Blocked count live in the address bar; full report in the Shield panel
+| Area | Status | Notes |
+|---|---|---|
+| Multi-tab top bar, drag reorder, context menu, split view, restore closed | **Working** | Tested in Vitest + Electron smoke test |
+| Themes (`Dark` / `Light` / `System`) + website `color-scheme` hint | **Working** | Standards-based CSS `color-scheme`; sites without dark CSS keep defaults |
+| Downloads manager (search, filter, ETA, pause/resume/cancel/retry, dangerous-file warning) | **Working** | Unique filename deduplication & optional Save As prompt |
+| Bookmarks (bar, HTML import/export), History, Workspaces | **Working** | Private/Tor tabs never write to history |
+| Aether Shield (network + cosmetic + popups + per-site exceptions) | **Working** | First-party/server-stitched ads cannot always be removed; no DRM bypass |
+| Tor mode (bundled Tor Expert Bundle, bridges, `NEWNYM`, verified route) | **Partial** | Requires `scripts/fetch-vendor.ps1` (or external Tor); not equivalent to hardened Tor Browser |
+| VPN mode (Cloudflare WARP / WireGuard `.conf` via `sing-box` / custom proxy) | **Partial** | Requires `scripts/fetch-vendor.ps1` or custom `.conf`/proxy; browser-scoped, not device-wide OS VPN |
+| Muse AI right-side companion | **Working** | Requires local Ollama or user-provided OpenAI/Gemini API key |
+| Unpacked Chromium extensions & manifest-aware Web Apps (PWAs) | **Partial** | Supports unpacked MV2/MV3 extensions supported by Electron; no Chrome Web Store install |
+| Code signing & auto-update infrastructure | **Planned** | Unsigned Windows build via `npm run dist:win` |
 
-## Tor — one click, auto-connects
+---
 
-Tor is **bundled inside Aether** (official Tor Expert Bundle). Switch a tab
-to Tor mode and it connects itself with a live bootstrap %, supports
-`.onion` sites, and if your network blocks direct Tor it **automatically
-retries through obfs4 bridges**. Tor tabs fail closed — they never silently
-fall back to your normal connection.
-
-## Free VPN
-
-VPN mode tunnels through **Cloudflare WARP over WireGuard** (bundled
-sing-box engine). No account, no payment, no configuration: Aether
-registers a free WARP device on first use, auto-connects on VPN tabs, and
-verifies the tunnel (`warp=on`) before claiming you're protected. If the
-tunnel drops, VPN tabs block instead of leaking. Prefer your own server?
-Custom SOCKS5/HTTP gateway is in Settings.
-
-## Muse AI sidebar
-
-Hit the sparkle button and **Muse docks on the right side** of the browser.
-Sign in with your Muse account, then use one-tap page actions —
-**Summarize · Explain simply · Key facts · Translate to Hindi** — which
-grab the current page and hand it to Muse.
-
-## Design
-
-Strict **black and white palettes** only. No purple gradients, no glow, no
-glassmorphism, no AI-slop UI. Neutral surfaces, 1px borders, 13px type,
-contrast instead of decoration — reference direction from ThinkUI and 21st,
-restraint level of Linear / Arc / Raycast. Tabs on top like a normal
-browser (vertical tabs optional), workspaces, split view, command palette
-(`Ctrl+K`), reader mode, tab hibernation, downloads manager, notes.
-
-## Download
-
-Grab the latest Windows build from
-[Releases](https://github.com/tushaxy/aether-browser/releases), unzip, and
-run `Aether.exe`. (Unsigned build for now — SmartScreen: *More info →
-Run anyway*.)
-
-## Build from source
+## Build & Run from Source (Windows)
 
 ```powershell
 git clone https://github.com/tushaxy/aether-browser.git
 cd aether-browser
 npm install
-powershell -ExecutionPolicy Bypass -File .\scripts\fetch-vendor.ps1  # Tor + sing-box binaries
+# Optional: download Tor Expert Bundle + sing-box binaries for local Tor & WireGuard/WARP VPN
+powershell -ExecutionPolicy Bypass -File .\scripts\fetch-vendor.ps1
+npm test
+npm run typecheck
 npm run build
 npm start
-# Windows installer / portable zip:
+```
+
+For Windows NSIS installer packaging:
+
+```powershell
 npm run dist:win
 ```
+
+---
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    subgraph Chrome["Aether chrome (React, black/white)"]
-        Tabs["Top tabs"] --- Omni["Omnibox + Shields count"]
-        Omni --- Modes["Mode switcher"]
-        Modes --- AI["Muse AI dock"]
+    subgraph Chrome["Renderer Shell (React 19 + TypeScript)"]
+        Tabs["Top Tab Strip + Omnibox"]
+        Panels["Lazy Side Panels (Downloads, Shield, Network, Settings, Muse)"]
     end
-    subgraph Sessions["Isolated Chromium sessions per mode"]
-        S["Standard"] --- P["Private (in-memory)"]
-        P --- V["VPN → sing-box → WARP WireGuard"]
-        V --- T["Tor → bundled tor → Tor network"]
+    subgraph Main["Main Process (Electron)"]
+        IPC["Validated IPC (aether:invoke)"]
+        Views["WebContentsView Manager + Tab State"]
+        Shield["Aether Shield (Ghostery Adblocker + Exceptions)"]
+        Net["Tor Daemon + sing-box WireGuard + safeStorage"]
     end
-    Chrome --> Sessions
-    Shields["Shields engine<br/>EasyList · uBlock · cosmetic · popups"] -.-> Sessions
+    Chrome --> IPC --> Views
+    Shield -.-> Views
+    Net -.-> Views
 ```
 
-Electron `WebContentsView` per tab (real Chromium, not iframes), separate
-session partition + proxy rules per privacy mode, strict main/renderer
-split, sandboxed pages, permissions denied by default, HTTPS upgrade,
-certificate errors blocked.
+- **Security boundaries:** Web pages never receive Node.js or IPC access; `aether:invoke` validates sender frame and action payloads; `normalizeInput` and `will-navigate` block unsafe schemes (`javascript:`, `file:`, `data:`); API keys and WARP private keys are encrypted via Electron `safeStorage` when available.
+- **Documentation:**
+  - [Engineering Audit](docs/ENGINEERING_AUDIT.md)
+  - [Performance Measurements](docs/PERFORMANCE.md)
+  - [Changelog](CHANGELOG.md)
+  - [Contributing Guide](CONTRIBUTING.md)
 
-## Roadmap
+---
 
-- [ ] Per-site auto modes (this site always Tor / VPN / Standard)
-- [ ] Muse that acts on the page — scroll, click, fill, compare
-- [ ] Price-drop / page-change watcher
-- [ ] Password manager + passkeys
-- [ ] Chrome extension support
-- [ ] Code signing + auto-update
-- [ ] macOS / Linux builds
+## Privacy & Limitations
 
-## Contributing
-
-Issues and PRs welcome. Design rule: black and white only, no gradients,
-no glow. Privacy rule: never fake Tor/VPN status, never leak on failure.
+- Aether never marks Tor or VPN as **Connected** until the tunnel is established and verified. If `vendor/` binaries are not installed, modes report **Off / Not configured** honestly.
+- **Tor mode** isolates storage in memory and disables non-proxied WebRTC UDP, but it is **not** equivalent to the hardened Tor Browser against advanced browser fingerprinting.
+- **VPN mode** tunnels browser tabs through `sing-box` (or a configured proxy); it is not a device-wide OS VPN driver.
+- **Network latency:** Browser startup and UI overhead are measured in [docs/PERFORMANCE.md](docs/PERFORMANCE.md). Remote page load speed depends on DNS, network RTT, congestion, and the destination server.
 
 ## License
 
-[MIT](LICENSE) © Tushar Jeswani. Bundled Tor (Tor Project) and sing-box
-(SagerNet) keep their own licenses; filter lists belong to their authors.
-
-<div align="center">
-
-**Built by [Tushar Jeswani](https://github.com/tushaxy)** · Ad-free by default · Free forever
-
-</div>
+[MIT](LICENSE) © Tushar Jeswani. Bundled Tor (Tor Project) and sing-box (SagerNet) retain their respective licenses; filter lists belong to their respective maintainers.

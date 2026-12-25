@@ -53,7 +53,7 @@ export interface Settings {
   extensionItems: ExtensionItem[]; installedApps: InstalledApp[]
   sitePermissions: Record<string, Record<string, "allow" | "deny">>
   museConfig: MuseConfig
-  fontSize: number; hardwareAcceleration: boolean; batterySaver: boolean
+  fontSize: number; hardwareAcceleration: boolean; batterySaver: boolean; lowResourceMode: boolean
   doNotTrack: boolean; askDownloadLocation: boolean
   language: string; startupBehavior: "restore" | "newtab" | "homepage"
   premium: boolean; paymentLink: string

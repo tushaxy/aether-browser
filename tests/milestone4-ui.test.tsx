@@ -67,6 +67,7 @@ function makeNetState(overrides: Partial<BrowserState> = {}): BrowserState {
       fontSize: 16,
       hardwareAcceleration: true,
       batterySaver: true,
+      lowResourceMode: false,
       doNotTrack: true,
       askDownloadLocation: false,
       language: "en-IN",

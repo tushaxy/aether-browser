@@ -387,6 +387,7 @@ function SettingsPanel({
       <h3>System & performance</h3>
       <Toggle label="Memory saver / tab suspension" value={s.memorySaver} onChange={(v) => update({ memorySaver: v })} />
       <Toggle label="Battery saver (throttle background tabs)" value={s.batterySaver} onChange={(v) => update({ batterySaver: v })} />
+      <Toggle label="Low-resource mode (cap 2 live tabs, minimal motion)" value={!!s.lowResourceMode} onChange={(v) => update({ lowResourceMode: v })} />
       <Toggle label="Hardware acceleration (GPU, restart required)" value={s.hardwareAcceleration} onChange={(v) => update({ hardwareAcceleration: v })} />
 
       <h3>Diagnostics & About</h3>
