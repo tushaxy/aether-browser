@@ -18,6 +18,7 @@ export interface TabState {
   blocked: number
   zoom: number
   error?: string
+  pwaEligible?: { name: string; startUrl: string; manifestUrl: string }
   createdAt: number
   lastActiveAt: number
 }

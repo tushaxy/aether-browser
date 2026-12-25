@@ -743,3 +743,34 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .accent-chip.active { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
 .accent-chip span { width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--line-strong); }
 .accent-chip small { font-size: 12px; color: var(--muted); }
+
+/* Milestone 3 — Downloads search/filters, permissions, extensions & clear data */
+.downloads-controls { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.downloads-search {
+  display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px;
+  border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--muted);
+}
+.downloads-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 12.5px; color: var(--text); }
+.danger-note {
+  display: inline-flex; align-items: center; gap: 5px; margin-top: 6px; padding: 4px 8px;
+  border-radius: 7px; background: color-mix(in srgb, #f59e0b 14%, transparent);
+  color: #f59e0b; font-size: 11.5px; font-weight: 550;
+}
+.perm-box, .clear-box, .ext-card {
+  border: 1px solid var(--line); border-radius: 12px; padding: 12px;
+  background: var(--surface); margin: 10px 0; display: flex; flex-direction: column; gap: 8px;
+}
+.perm-box strong, .clear-box strong { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.perm-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--muted); }
+.perm-row select {
+  height: 30px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--chrome-2); color: var(--text); padding: 0 8px; font-size: 12px;
+}
+.clear-box label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.ext-card strong { display: block; font-size: 13px; color: var(--text); }
+.ext-card small { display: block; font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.warn-pill {
+  display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; padding: 2px 7px;
+  border-radius: 6px; background: color-mix(in srgb, #f59e0b 15%, transparent);
+  color: #f59e0b; font-size: 11px; font-weight: 550;
+}

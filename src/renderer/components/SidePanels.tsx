@@ -1,20 +1,18 @@
 import { useState, type RefObject } from "react"
 import {
-  BookOpen, Bookmark, Camera, Clock3, CreditCard, Crown, Download,
-  Pin, Printer, Trash2, X,
+  AlertTriangle, BookOpen, Bookmark, Camera, Clock3, CreditCard, Crown, Download,
+  ExternalLink, Pin, Printer, Trash2, Upload, X,
 } from "lucide-react"
 import type { BrowserState, Mode, TabState } from "../types"
+import { DownloadsPanel } from "./DownloadsPanel"
 
 export type Panel = "none" | "history" | "bookmarks" | "downloads" | "settings" | "shield" | "notes" | "ai" | "premium"
 
 function hostOf(url: string) {
   try { return new URL(url).hostname } catch { return url }
 }
-function formatBytes(n: number) {
-  if (!n) return "0 B"
-  const units = ["B", "KB", "MB", "GB"]
-  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)))
-  return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
+function originOf(url: string) {
+  try { return new URL(url).origin } catch { return "" }
 }
 function Row({ label, value }: { label: string; value: string }) {
   return <div className="info-row"><span>{label}</span><strong>{value}</strong></div>
@@ -42,7 +40,7 @@ export function SidePanelContent({
         {state.history.map((h) => (
           <div className="list-row" key={h.id}>
             <button onClick={() => go(h.url)}>
-              {h.favicon ? <img src={h.favicon} alt="" /> : <Clock3 size={15} />}
+              {h.favicon ? <img src={h.favicon} alt="" onError={(e) => { (e.target as HTMLImageElement).style.display = "none" }} /> : <Clock3 size={15} />}
               <span><strong>{h.title}</strong><small>{h.url}</small></span>
             </button>
             <button className="icon-btn tiny" aria-label="Remove history entry" onClick={() => invoke("remove-history", { id: h.id })}><X size={13} /></button>
@@ -56,6 +54,10 @@ export function SidePanelContent({
   if (panel === "bookmarks") {
     return (
       <div className="panel-body">
+        <div className="row-actions" style={{ marginBottom: 12 }}>
+          <button onClick={() => invoke("import-bookmarks")}><Upload size={13} /> Import HTML</button>
+          <button onClick={() => invoke("export-bookmarks")}><Download size={13} /> Export HTML</button>
+        </div>
         {state.bookmarks.map((b) => (
           <div className="list-row" key={b.id}>
             <button onClick={() => go(b.url)}>
@@ -71,51 +73,7 @@ export function SidePanelContent({
   }
 
   if (panel === "downloads") {
-    return (
-      <div className="panel-body downloads-panel">
-        <div className="downloads-head">
-          <span>{state.downloads.length} download{state.downloads.length === 1 ? "" : "s"}</span>
-          {state.downloads.length > 0 && (
-            <button onClick={() => invoke("clear-downloads")}>Clear finished</button>
-          )}
-        </div>
-        {state.downloads.map((d) => {
-          const pct = d.total > 0 ? Math.min(100, Math.round(d.received / d.total * 100)) : 0
-          const ext = (d.filename.split(".").pop() || "").toUpperCase().slice(0, 4)
-          return (
-            <div className={`download-card ${d.state}`} key={d.id}>
-              <div className="download-icon">{ext || "FILE"}</div>
-              <div className="download-main">
-                <strong title={d.filename}>{d.filename}</strong>
-                <small>
-                  {d.state === "progressing"
-                    ? `${pct}% · ${formatBytes(d.received)}${d.total ? ` of ${formatBytes(d.total)}` : ""}${d.speed ? ` · ${formatBytes(d.speed)}/s` : ""}`
-                    : d.state === "completed" ? `${formatBytes(d.received)} · Completed`
-                    : `${d.state} · ${formatBytes(d.received)}`}
-                </small>
-                {d.state === "progressing" && (
-                  <div className="progress"><span style={{ width: `${pct}%` }} /></div>
-                )}
-                <div className="row-actions">
-                  {d.state === "completed" && <><button onClick={() => invoke("download-action", { id: d.id, op: "open" })}>Open</button><button onClick={() => invoke("download-action", { id: d.id, op: "show" })}>Show in folder</button></>}
-                  {d.state === "progressing" && <button onClick={() => invoke("download-action", { id: d.id, op: "pause" })}>Pause</button>}
-                  {d.state === "paused" && <button onClick={() => invoke("download-action", { id: d.id, op: "resume" })}>Resume</button>}
-                  {(d.state === "progressing" || d.state === "paused") && <button onClick={() => invoke("download-action", { id: d.id, op: "cancel" })}>Cancel</button>}
-                  <button onClick={() => invoke("download-action", { id: d.id, op: "remove" })}>Remove</button>
-                </div>
-              </div>
-            </div>
-          )
-        })}
-        {!state.downloads.length && (
-          <div className="downloads-empty">
-            <Download size={28} />
-            <strong>No downloads yet</strong>
-            <p>Files you download will appear here with progress and speed.</p>
-          </div>
-        )}
-      </div>
-    )
+    return <DownloadsPanel downloads={state.downloads} invoke={invoke} />
   }
 
   if (panel === "notes") {
@@ -128,6 +86,8 @@ export function SidePanelContent({
   }
 
   if (panel === "shield") {
+    const siteOrigin = originOf(activeTab.url)
+    const perms = siteOrigin ? (state.settings.sitePermissions?.[siteOrigin] || {}) : {}
     return (
       <div className="panel-body shield-panel">
         <div className="score">{Math.max(40, 100 - activeTab.blocked * 2)}<small>privacy score</small></div>
@@ -137,6 +97,28 @@ export function SidePanelContent({
         <Row label="Ads & trackers blocked" value={String(activeTab.blocked)} />
         <Row label="Shields" value={state.adblockReady ? "EasyList + uBlock lists active" : "Built-in list (lists loading…)"} />
         <Row label="Zoom" value={`${Math.round(activeTab.zoom * 100)}%`} />
+        {siteOrigin && (
+          <div className="perm-box">
+            <strong>Site permissions ({hostOf(activeTab.url)})</strong>
+            {["media", "geolocation", "notifications", "clipboard-read", "usb"].map((perm) => (
+              <label key={perm} className="perm-row">
+                <span>{perm}</span>
+                <select
+                  value={perms[perm] || "ask"}
+                  onChange={(e) => invoke("set-site-permission", {
+                    origin: siteOrigin,
+                    permission: perm,
+                    value: e.target.value === "ask" ? "reset" : e.target.value,
+                  })}
+                >
+                  <option value="ask">Ask (default deny)</option>
+                  <option value="allow">Allow</option>
+                  <option value="deny">Deny</option>
+                </select>
+              </label>
+            ))}
+          </div>
+        )}
         <div className="grid-actions">
           <button onClick={() => invoke("copy-url")}>Copy URL</button>
           <button onClick={() => invoke("screenshot")}><Camera size={14} /> Screenshot</button>
@@ -144,6 +126,9 @@ export function SidePanelContent({
           <button onClick={() => invoke("reader")}><BookOpen size={14} /> Reader</button>
           <button onClick={() => invoke("pin-tab")}><Pin size={14} /> {activeTab.pinned ? "Unpin" : "Pin"} tab</button>
           <button onClick={() => invoke("duplicate-tab")}>Duplicate tab</button>
+          <button onClick={() => invoke("install-app")}>
+            <ExternalLink size={14} /> {activeTab.pwaEligible ? `Install ${activeTab.pwaEligible.name}` : "Create shortcut"}
+          </button>
         </div>
       </div>
     )
@@ -165,7 +150,7 @@ export function SidePanelContent({
   }
 
   if (panel === "premium") return <PremiumPanel state={state} invoke={invoke} />
-  return <SettingsPanel state={state} invoke={invoke} />
+  return <SettingsPanel state={state} activeTab={activeTab} invoke={invoke} />
 }
 
 const ACCENTS = [
@@ -175,25 +160,61 @@ const ACCENTS = [
   { label: "Amber", value: "#f59e0b" },
 ]
 
-function SettingsPanel({ state, invoke }: { state: BrowserState; invoke: (a: string, p?: unknown) => Promise<any> }) {
+function SettingsPanel({
+  state,
+  activeTab,
+  invoke,
+}: {
+  state: BrowserState
+  activeTab: TabState
+  invoke: (a: string, p?: unknown) => Promise<any>
+}) {
   const s = state.settings
+  const [clearCache, setClearCache] = useState(true)
+  const [clearCookies, setClearCookies] = useState(true)
+  const [clearHistory, setClearHistory] = useState(false)
+  const [clearDownloads, setClearDownloads] = useState(false)
+
   const update = (patch: Partial<typeof s>) => invoke("update-settings", patch)
   const Toggle = ({ label, value, onChange }: { label: string; value: boolean; onChange: (v: boolean) => void }) => (
     <label className="toggle-row"><span>{label}</span>
       <button type="button" role="switch" aria-checked={value} className={`toggle ${value ? "on" : ""}`} onClick={() => onChange(!value)}><span /></button>
     </label>
   )
+
+  const clearTypes = [
+    clearCache && "cache",
+    clearCookies && "cookies",
+    clearHistory && "history",
+    clearDownloads && "downloads",
+  ].filter(Boolean)
+
+  const extItems = s.extensionItems?.length
+    ? s.extensionItems
+    : (s.extensions || []).map((p) => ({
+      path: p, name: p.split(/[\\/]/).pop() || p, version: "", enabled: true, permissions: [], broadPermissions: false,
+    }))
+
   return (
     <div className="panel-body settings">
       <h3>Privacy</h3>
-      <Toggle label="Brave-style Shields (ads, trackers, popups)" value={s.shield} onChange={(v) => update({ shield: v })} />
+      <Toggle label="Aether Shield (ads, trackers, popups)" value={s.shield} onChange={(v) => update({ shield: v })} />
       <Toggle label="Upgrade HTTP to HTTPS" value={s.httpsUpgrade} onChange={(v) => update({ httpsUpgrade: v })} />
-      <Toggle label="Memory saver / tab hibernation" value={s.memorySaver} onChange={(v) => update({ memorySaver: v })} />
-      <Toggle label="Restore session on launch" value={s.restoreSession} onChange={(v) => update({ restoreSession: v })} />
-      <button className="danger-btn" onClick={() => invoke("clear-data")}><Trash2 size={14} /> Clear cache, cookies & site data</button>
+      <Toggle label="Block third-party cookies" value={s.blockThirdPartyCookies} onChange={(v) => update({ blockThirdPartyCookies: v })} />
+      <Toggle label="Send Do Not Track header" value={s.doNotTrack} onChange={(v) => update({ doNotTrack: v })} />
+      <div className="clear-box">
+        <strong>Clear browsing data</strong>
+        <label><input type="checkbox" checked={clearCache} onChange={(e) => setClearCache(e.target.checked)} /> Cached images & files</label>
+        <label><input type="checkbox" checked={clearCookies} onChange={(e) => setClearCookies(e.target.checked)} /> Cookies & site data</label>
+        <label><input type="checkbox" checked={clearHistory} onChange={(e) => setClearHistory(e.target.checked)} /> Browsing history</label>
+        <label><input type="checkbox" checked={clearDownloads} onChange={(e) => setClearDownloads(e.target.checked)} /> Finished downloads list</label>
+        <button className="danger-btn" disabled={!clearTypes.length} onClick={() => invoke("clear-data", { types: clearTypes })}>
+          <Trash2 size={14} /> Clear selected data
+        </button>
+      </div>
 
       <h3>Tor</h3>
-      <p className="hint">Status: <strong>{state.torStatus}{state.torStatus === "starting" ? ` (${state.torBootstrap}%)` : ""}</strong>. Tor is bundled inside Aether and starts automatically — no Tor Browser install needed. Tor tabs never fall back to a direct connection.</p>
+      <p className="hint">Status: <strong>{state.torStatus}{state.torStatus === "starting" ? ` (${state.torBootstrap}%)` : ""}</strong>. Tor tabs never fall back to a direct connection.</p>
       <div className="field-grid">
         <label>Host<input value={s.torHost} onChange={(e) => update({ torHost: e.target.value })} /></label>
         <label>Port<input type="number" value={s.torPort} onChange={(e) => update({ torPort: Number(e.target.value) })} /></label>
@@ -201,7 +222,7 @@ function SettingsPanel({ state, invoke }: { state: BrowserState; invoke: (a: str
       <button className="primary-btn" onClick={() => invoke("test-tor")}>Verify Tor connection</button>
 
       <h3>VPN</h3>
-      <p className="hint">Status: <strong>{state.vpnStatus}</strong> — {state.vpnDetail}. Free VPN uses Cloudflare WARP over WireGuard: no account, no payment, auto-connects on VPN tabs and fails closed if the tunnel drops.</p>
+      <p className="hint">Status: <strong>{state.vpnStatus}</strong> — {state.vpnDetail}.</p>
       <label className="field">VPN type
         <select value={s.vpnMode} onChange={(e) => update({ vpnMode: e.target.value as any })}>
           <option value="free">Free VPN (Cloudflare WARP)</option>
@@ -221,22 +242,53 @@ function SettingsPanel({ state, invoke }: { state: BrowserState; invoke: (a: str
       <button className="primary-btn" onClick={() => invoke("check-network")}>Check Tor + VPN status</button>
 
       <h3>Extensions</h3>
-      <p className="hint">Load unpacked Chrome extensions (folder with manifest.json). They run in Standard tabs and are restored on launch.</p>
-      {(s.extensions || []).map((extPath) => (
-        <div className="list-row" key={extPath}>
-          <button><span><strong>{extPath.split(/[\\/]/).pop()}</strong><small>{extPath}</small></span></button>
-          <button className="icon-btn tiny" aria-label="Remove extension" onClick={() => update({ extensions: s.extensions.filter((e) => e !== extPath) })}><X size={13} /></button>
+      <p className="hint">Supports unpacked Chromium extensions (folder with manifest.json) in Standard tabs. Chrome Web Store direct install is not supported.</p>
+      {extItems.map((ext) => (
+        <div className="ext-card" key={ext.path}>
+          <div>
+            <strong>{ext.name} {ext.version && <small>v{ext.version}</small>}</strong>
+            <small>{ext.path}</small>
+            {ext.broadPermissions && (
+              <span className="warn-pill"><AlertTriangle size={11} /> Broad permissions ({ext.permissions.slice(0, 3).join(", ")})</span>
+            )}
+          </div>
+          <div className="row-actions">
+            <button onClick={() => invoke("toggle-extension", { path: ext.path })}>
+              {ext.enabled ? "Disable" : "Enable"}
+            </button>
+            <button onClick={() => invoke("remove-extension", { path: ext.path })}>Remove</button>
+          </div>
         </div>
       ))}
       <button className="primary-btn" onClick={() => invoke("load-extension")}>Load unpacked extension…</button>
 
-      <h3>Install app</h3>
-      <p className="hint">Install the current website as an app: a desktop shortcut that opens it in its own Aether window, like Chrome/Brave.</p>
-      <button className="primary-btn" onClick={() => invoke("install-app")}>Install current site as app</button>
+      <h3>Installed web apps</h3>
+      <p className="hint">
+        {activeTab.pwaEligible
+          ? `"${activeTab.pwaEligible.name}" provides a Web App Manifest and can be installed as an isolated app window.`
+          : "Visit a site with a Web App Manifest to install it as an app, or create a desktop shortcut for the current page."}
+      </p>
+      <button className="primary-btn" onClick={() => invoke("install-app")}>
+        {activeTab.pwaEligible ? `Install "${activeTab.pwaEligible.name}" app` : "Create desktop shortcut for current site"}
+      </button>
+      {(s.installedApps || []).map((appItem) => (
+        <div className="list-row" key={appItem.id}>
+          <button onClick={() => invoke("launch-app", { id: appItem.id })}>
+            <ExternalLink size={14} />
+            <span>
+              <strong>{appItem.name} · {appItem.hasManifest ? "Web App" : "Shortcut"}</strong>
+              <small>{appItem.url}</small>
+            </span>
+          </button>
+          <button className="icon-btn tiny" aria-label={`Uninstall ${appItem.name}`} onClick={() => invoke("uninstall-app", { id: appItem.id })}><X size={13} /></button>
+        </div>
+      ))}
 
-      <h3>Diagnostics</h3>
-      <p className="hint">Tor: <strong>{state.torStatus}</strong> — {state.torDetail}<br />VPN: <strong>{state.vpnStatus}</strong> — {state.vpnDetail}</p>
-      <button className="primary-btn" onClick={() => invoke("open-logs")}>Open logs folder (tor.log / vpn.log)</button>
+      <h3>Bookmarks & data portability</h3>
+      <div className="row-actions">
+        <button onClick={() => invoke("import-bookmarks")}><Upload size={13} /> Import bookmarks (HTML)</button>
+        <button onClick={() => invoke("export-bookmarks")}><Download size={13} /> Export bookmarks (HTML)</button>
+      </div>
 
       <h3>Appearance & browsing</h3>
       <Toggle label="Vertical tabs" value={s.verticalTabs} onChange={(v) => update({ verticalTabs: v })} />
@@ -300,18 +352,14 @@ function SettingsPanel({ state, invoke }: { state: BrowserState; invoke: (a: str
           <option value="homepage">Open a specific page</option>
         </select>
       </label>
+      <Toggle label="Restore session tabs when using Continue" value={s.restoreSession} onChange={(v) => update({ restoreSession: v })} />
       <label className="field">Homepage<input value={s.homepage} onChange={(e) => update({ homepage: e.target.value })} /></label>
-
-      <h3>Privacy & security</h3>
-      <Toggle label="Block third-party cookies" value={s.blockThirdPartyCookies} onChange={(v) => update({ blockThirdPartyCookies: v })} />
-      <Toggle label="Send a Do Not Track request" value={s.doNotTrack} onChange={(v) => update({ doNotTrack: v })} />
-      <p className="hint">Site permissions (camera, microphone, location, notifications) are denied by default in Aether — safer than Chrome's ask-first model.</p>
 
       <h3>Downloads</h3>
       <Toggle label="Ask where to save each file" value={s.askDownloadLocation} onChange={(v) => update({ askDownloadLocation: v })} />
 
       <h3>Languages</h3>
-      <label className="field">Browser language
+      <label className="field">Browser & spellcheck language
         <select value={s.language} onChange={(e) => update({ language: e.target.value })}>
           <option value="en-IN">English (India)</option><option value="en-US">English (US)</option>
           <option value="hi-IN">हिन्दी</option><option value="en-GB">English (UK)</option>
@@ -319,20 +367,30 @@ function SettingsPanel({ state, invoke }: { state: BrowserState; invoke: (a: str
       </label>
 
       <h3>Accessibility</h3>
-      <label className="field">Font size: {s.fontSize}px
+      <label className="field">Default page font size (new tabs): {s.fontSize}px
         <input type="range" min={12} max={24} value={s.fontSize} onChange={(e) => update({ fontSize: Number(e.target.value) })} />
       </label>
 
       <h3>System & performance</h3>
-      <Toggle label="Hardware acceleration (GPU)" value={s.hardwareAcceleration} onChange={(v) => update({ hardwareAcceleration: v })} />
+      <Toggle label="Memory saver / tab suspension" value={s.memorySaver} onChange={(v) => update({ memorySaver: v })} />
       <Toggle label="Battery saver (throttle background tabs)" value={s.batterySaver} onChange={(v) => update({ batterySaver: v })} />
+      <Toggle label="Hardware acceleration (GPU, restart required)" value={s.hardwareAcceleration} onChange={(v) => update({ hardwareAcceleration: v })} />
+
+      <h3>Diagnostics & About</h3>
+      <p className="hint">
+        Tor: <strong>{state.torStatus}</strong> — {state.torDetail}<br />
+        VPN: <strong>{state.vpnStatus}</strong> — {state.vpnDetail}
+      </p>
+      <button className="primary-btn" onClick={() => invoke("open-logs")}>Open logs folder (tor.log / vpn.log)</button>
+      <p className="hint">
+        Aether {state.version} · Electron {state.versions?.electron || "—"} · Chromium {state.versions?.chrome || "—"} · Node {state.versions?.node || "—"}
+      </p>
 
       <h3>Premium</h3>
       <label className="field">Payment link (Razorpay / Stripe)<input value={s.paymentLink} placeholder="https://rzp.io/l/…" onChange={(e) => update({ paymentLink: e.target.value })} /></label>
 
       <h3>Reset</h3>
       <button className="danger-btn" onClick={() => invoke("reset-settings")}><Trash2 size={14} /> Reset settings to defaults</button>
-      <p className="hint">Aether {state.version} · Chromium engine · Shields, Tor, free VPN and Muse AI built in.</p>
     </div>
   )
 }
@@ -345,7 +403,7 @@ function PremiumPanel({ state, invoke }: { state: BrowserState; invoke: (a: stri
       <div className="premium-hero">
         <Crown size={30} />
         <h3>Aether Premium</h3>
-        <p>{premium ? "Premium is active on this device. Thank you for supporting Aether." : "The finest browser, unlocked. Ad-free, Tor and free VPN stay free forever — Premium adds power features."}</p>
+        <p>{premium ? "Premium is active on this device. Thank you for supporting Aether." : "The finest browser, unlocked. Ad-free, Tor and free VPN stay free forever."}</p>
       </div>
       <div className="plan-card">
         <span>Free</span><strong>₹0</strong>
@@ -353,7 +411,7 @@ function PremiumPanel({ state, invoke }: { state: BrowserState; invoke: (a: stri
       </div>
       <div className="plan-card featured">
         <span>Premium</span><strong>₹149<small>/month</small></strong>
-        <ul><li>Everything in Free</li><li>Per-site auto privacy modes</li><li>Price-drop & page-change watcher</li><li>Acting Muse AI on pages</li><li>Priority updates</li></ul>
+        <ul><li>Everything in Free</li><li>Priority updates</li><li>Support Aether development</li></ul>
         {!premium && <button className="primary-btn" onClick={() => invoke("open-checkout")}><CreditCard size={15} /> Pay with UPI / card</button>}
       </div>
       {!premium && (

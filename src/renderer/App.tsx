@@ -210,7 +210,7 @@ export default function App() {
       title={`${tab.title}\n${tab.url}${tab.error ? `\nError: ${tab.error}` : ""}`}
     >
       {tab.loading ? <span className="spinner" /> : tab.favicon
-        ? <img src={tab.favicon} alt="" />
+        ? <img src={tab.favicon} alt="" onError={(e) => { (e.target as HTMLImageElement).style.display = "none" }} />
         : <Globe2 size={14} />}
       {!tab.pinned && <span className="tab-title">{tab.title}</span>}
       {tab.error && <span className="mode-dot error" title={tab.error} />}

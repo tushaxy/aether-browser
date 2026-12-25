@@ -23,12 +23,15 @@ import { spawn, type ChildProcess } from "child_process"
 import {
   isAllowedExternalProtocol,
   isAllowedNavigationUrl,
+  isThirdPartyRequest,
   isValidIpcAction,
   normalizeInput as normalizeInputUrl,
   resolveUniqueDownloadPath,
   type Mode,
   type SearchEngine,
 } from "./security"
+import { isDangerousDownload } from "./downloads"
+import { parseBookmarksHtml, serializeBookmarksHtml } from "./bookmarks"
 import {
   DEFAULT_SHORTCUTS,
   resolveTheme,
@@ -56,6 +59,14 @@ interface HistoryItem { id: string; title: string; url: string; favicon: string;
 interface DownloadState {
   id: string; filename: string; url: string; path: string
   received: number; total: number; state: string; startedAt: number; speed?: number
+  dangerous?: boolean; sourceHost?: string
+}
+interface ExtensionItem {
+  path: string; id?: string; name: string; version: string; enabled: boolean
+  permissions: string[]; broadPermissions: boolean
+}
+interface InstalledApp {
+  id: string; name: string; url: string; origin: string; hasManifest: boolean; installedAt: number
 }
 interface Settings {
   searchEngine: SearchEngine
@@ -81,6 +92,9 @@ interface Settings {
   vpnMode: "free" | "custom"
   uiVersion: number
   extensions: string[]
+  extensionItems: ExtensionItem[]
+  installedApps: InstalledApp[]
+  sitePermissions: Record<string, Record<string, "allow" | "deny">>
   fontSize: number
   hardwareAcceleration: boolean
   batterySaver: boolean
@@ -117,6 +131,9 @@ const DEFAULT_SETTINGS: Settings = {
   vpnMode: "free",
   uiVersion: 2,
   extensions: [],
+  extensionItems: [],
+  installedApps: [],
+  sitePermissions: {},
   fontSize: 16,
   hardwareAcceleration: true,
   batterySaver: true,
@@ -192,6 +209,9 @@ function loadStore() {
   try {
     const raw = JSON.parse(fs.readFileSync(storePath(), "utf8"))
     settings = { ...DEFAULT_SETTINGS, ...(raw.settings || {}) }
+    if (!settings.extensionItems.length && settings.extensions.length) {
+      settings.extensionItems = settings.extensions.map((p) => readExtensionMetadata(p, true))
+    }
     if ((raw.settings?.uiVersion ?? 1) < 2) { settings.verticalTabs = false; settings.uiVersion = 2 }
     bookmarks = raw.bookmarks || []
     history = raw.history || []
@@ -259,6 +279,11 @@ function snapshot() {
     torStatus, torBootstrap, torDetail, vpnStatus, vpnDetail, adblockReady, aiOpen, notice, reader,
     platform: process.platform,
     version: app.getVersion(),
+    versions: {
+      electron: process.versions.electron || "",
+      chrome: process.versions.chrome || "",
+      node: process.versions.node || "",
+    },
   }
 }
 
@@ -329,10 +354,50 @@ function proxyConfigFor(mode: Mode): Electron.ProxyConfig {
   return { mode: "system" }
 }
 
+function readExtensionMetadata(extPath: string, enabled = true): ExtensionItem {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(extPath, "manifest.json"), "utf8"))
+    const perms: string[] = [
+      ...(Array.isArray(raw.permissions) ? raw.permissions : []),
+      ...(Array.isArray(raw.host_permissions) ? raw.host_permissions : []),
+    ].map(String)
+    const broad = perms.some((p) =>
+      p === "<all_urls>" || p.includes("://*/*") || ["cookies", "webRequest", "webRequestBlocking", "tabs", "scripting", "debugger"].includes(p),
+    )
+    return {
+      path: extPath,
+      name: String(raw.name || path.basename(extPath)),
+      version: String(raw.version || "0.0.0"),
+      enabled,
+      permissions: perms,
+      broadPermissions: broad,
+    }
+  } catch {
+    return {
+      path: extPath,
+      name: path.basename(extPath),
+      version: "unknown",
+      enabled,
+      permissions: [],
+      broadPermissions: false,
+    }
+  }
+}
+
+function originOf(url: string): string {
+  try { return new URL(url).origin } catch { return "" }
+}
+
+const BROAD_APP_PERMISSIONS = new Set(["fullscreen", "pointerLock"])
+const MANAGED_PERMISSIONS = new Set(["media", "geolocation", "notifications", "clipboard-read", "clipboard-sanitized-write", "usb"])
+
 async function configureSession(mode: Mode): Promise<Session> {
   const partition = partitionFor(mode)
   const ses = session.fromPartition(partition)
   await ses.setProxy(proxyConfigFor(mode))
+  try { ses.setSpellCheckerLanguages([settings.language || "en-US"]) } catch {
+    try { ses.setSpellCheckerLanguages(["en-US"]) } catch { /* ignore */ }
+  }
   if (configuredSessions.has(partition)) return ses
   configuredSessions.add(partition)
 
@@ -342,8 +407,11 @@ async function configureSession(mode: Mode): Promise<Session> {
       filePath: path.join(__dirname, "adblock-preload.js"),
     })
   } catch { /* older Electron */ }
-  for (const extPath of settings.extensions || []) {
-    ses.loadExtension(extPath, { allowFileAccess: true }).catch(() => undefined)
+  for (const item of settings.extensionItems || []) {
+    if (!item.enabled) continue
+    ses.loadExtension(item.path, { allowFileAccess: true }).then((ext) => {
+      item.id = ext.id
+    }).catch(() => undefined)
   }
   const ua = ses.getUserAgent().replace(/Electron\/[\d.]+ /, "").replace(/aether-browser\/[\d.]+ /, "")
   ses.setUserAgent(ua)
@@ -351,14 +419,51 @@ async function configureSession(mode: Mode): Promise<Session> {
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
     const headers = { ...details.requestHeaders }
     if (settings.doNotTrack) headers["DNT"] = "1"
+    if (settings.language) headers["Accept-Language"] = `${settings.language},en;q=0.8`
+    if (settings.blockThirdPartyCookies && isThirdPartyRequest(details.url, details.referrer)) {
+      delete headers["Cookie"]
+      delete headers["cookie"]
+    }
     callback({ requestHeaders: headers })
   })
-  ses.setPermissionRequestHandler((_wc, permission, callback) => {
-    // Deny sensitive permissions by default; media/fullscreen are allowed only
-    // after explicit in-page user gestures in Chromium itself.
-    callback(["fullscreen", "pointerLock"].includes(permission))
+  ses.webRequest.onHeadersReceived((details, callback) => {
+    if (!settings.blockThirdPartyCookies || !details.responseHeaders || !isThirdPartyRequest(details.url, details.referrer)) {
+      callback({})
+      return
+    }
+    const responseHeaders = { ...details.responseHeaders }
+    delete responseHeaders["Set-Cookie"]
+    delete responseHeaders["set-cookie"]
+    callback({ responseHeaders })
   })
-  ses.setPermissionCheckHandler((_wc, permission) => ["fullscreen", "pointerLock"].includes(permission))
+  ses.setPermissionRequestHandler((wc, permission, callback) => {
+    if (BROAD_APP_PERMISSIONS.has(permission)) { callback(true); return }
+    if (!MANAGED_PERMISSIONS.has(permission)) { callback(false); return }
+    const origin = originOf(wc.getURL())
+    if (!origin) { callback(false); return }
+    const saved = settings.sitePermissions[origin]?.[permission]
+    if (saved) { callback(saved === "allow"); return }
+    if (!win) { callback(false); return }
+    void dialog.showMessageBox(win, {
+      type: "question",
+      buttons: ["Deny", "Allow"],
+      defaultId: 0,
+      cancelId: 0,
+      title: "Site Permission Request",
+      message: `${origin} wants access to ${permission}.`,
+    }).then((res) => {
+      const decision: "allow" | "deny" = res.response === 1 ? "allow" : "deny"
+      settings.sitePermissions[origin] = { ...(settings.sitePermissions[origin] || {}), [permission]: decision }
+      broadcast()
+      callback(decision === "allow")
+    }).catch(() => callback(false))
+  })
+  ses.setPermissionCheckHandler((wc, permission) => {
+    if (BROAD_APP_PERMISSIONS.has(permission)) return true
+    if (!MANAGED_PERMISSIONS.has(permission)) return false
+    const origin = wc ? originOf(wc.getURL()) : ""
+    return origin ? settings.sitePermissions[origin]?.[permission] === "allow" : false
+  })
 
   ses.webRequest.onBeforeRequest((details, callback) => {
     let url: URL
@@ -395,13 +500,20 @@ async function configureSession(mode: Mode): Promise<Session> {
 
   ses.on("will-download", (_event, item, webContents) => {
     const id = randomUUID()
-    const savePath = resolveUniqueDownloadPath(app.getPath("downloads"), item.getFilename())
+    let savePath = resolveUniqueDownloadPath(app.getPath("downloads"), item.getFilename())
+    if (settings.askDownloadLocation && win) {
+      const picked = dialog.showSaveDialogSync(win, { defaultPath: savePath })
+      if (!picked) { item.cancel(); return }
+      savePath = picked
+    }
     const filename = path.basename(savePath)
     item.setSavePath(savePath)
     downloadItems.set(id, item)
+    const url = item.getURL()
     const entry: DownloadState = {
-      id, filename, url: item.getURL(), path: savePath,
+      id, filename, url, path: savePath,
       received: 0, total: item.getTotalBytes(), state: "progressing", startedAt: Date.now(),
+      dangerous: isDangerousDownload(filename), sourceHost: hostName(url),
     }
     downloads = [entry, ...downloads]
     notice = `Downloading ${filename}`
@@ -552,6 +664,8 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
       nodeIntegration: false,
       spellcheck: true,
       autoplayPolicy: "user-gesture-required",
+      defaultFontSize: settings.fontSize || 16,
+      backgroundThrottling: !!settings.batterySaver,
     },
   })
   views.set(tab.id, view)
@@ -576,7 +690,10 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
   })
   wc.on("did-navigate-in-page", update)
   wc.on("dom-ready", () => injectCosmetics(tab, wc))
-  wc.on("did-finish-load", () => injectCosmetics(tab, wc))
+  wc.on("did-finish-load", () => {
+    injectCosmetics(tab, wc)
+    void detectPwaManifest(tab, wc)
+  })
   wc.on("media-started-playing", update)
   wc.on("media-paused", update)
   wc.on("found-in-page", (_e, result) => {
@@ -721,10 +838,10 @@ async function activateTab(id: string) {
 
 function maybeHibernate() {
   if (!settings.memorySaver) return
-  const inactive = tabs.filter((t) => t.id !== activeTabId && t.id !== splitTabId && !t.pinned && !t.hibernated && views.has(t.id))
-  // Keep at most 6 live background tabs; hibernate the least recently used.
+  const inactive = tabs.filter((t) => t.id !== activeTabId && t.id !== splitTabId && !t.pinned && !t.audible && !t.hibernated && views.has(t.id))
+  const maxLive = settings.batterySaver ? 4 : 6
   inactive.sort((a, b) => a.lastActiveAt - b.lastActiveAt)
-  while (inactive.length > 6) {
+  while (inactive.length > maxLive) {
     const tab = inactive.shift()!
     hibernateTab(tab.id)
   }
@@ -1271,13 +1388,16 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
     case "clear-history": history = []; broadcast(); return true
     case "remove-history": history = history.filter((h) => h.id !== payload.id); broadcast(); return true
     case "clear-data": {
+      const targetTypes = Array.isArray(payload.types) ? payload.types as string[] : ["cache", "cookies", "history", "downloads"]
       const modes: Mode[] = payload.mode ? [payload.mode] : ["standard", "private", "tor", "vpn"]
       for (const mode of modes) {
         const ses = session.fromPartition(partitionFor(mode))
-        await ses.clearCache()
-        await ses.clearStorageData()
+        if (targetTypes.includes("cache")) await ses.clearCache()
+        if (targetTypes.includes("cookies")) await ses.clearStorageData()
       }
-      notice = "Browsing data cleared"; broadcast(); return true
+      if (targetTypes.includes("history")) history = []
+      if (targetTypes.includes("downloads")) downloads = downloads.filter((d) => d.state === "progressing" || d.state === "paused")
+      notice = "Selected browsing data cleared"; broadcast(); return true
     }
     case "update-settings": {
       settings = { ...settings, ...payload }
@@ -1345,6 +1465,10 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
       if (payload.op === "pause") item?.pause()
       if (payload.op === "resume") item?.resume()
       if (payload.op === "cancel") item?.cancel()
+      if (payload.op === "retry" && entry && isAllowedNavigationUrl(entry.url)) {
+        const ses = await configureSession(tab?.mode || "standard")
+        ses.downloadURL(entry.url)
+      }
       if (payload.op === "remove") downloads = downloads.filter((d) => d.id !== payload.id)
       broadcast(); return true
     }
@@ -1365,17 +1489,62 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
       const extPath = result.filePaths[0]
       try {
         const ses = await configureSession("standard")
+        const meta = readExtensionMetadata(extPath, true)
+        if (meta.broadPermissions) {
+          const ok = await dialog.showMessageBox(win, {
+            type: "warning",
+            buttons: ["Cancel", "Install Anyway"],
+            defaultId: 0,
+            title: "Extension Permissions Warning",
+            message: `${meta.name} requests broad permissions: ${meta.permissions.join(", ")}`,
+          })
+          if (ok.response !== 1) return false
+        }
         const ext = await ses.loadExtension(extPath, { allowFileAccess: true })
-        if (!settings.extensions.includes(extPath)) settings.extensions.push(extPath)
+        meta.id = ext.id
+        settings.extensionItems = [
+          ...settings.extensionItems.filter((e) => e.path !== extPath),
+          meta,
+        ]
+        settings.extensions = settings.extensionItems.filter((e) => e.enabled).map((e) => e.path)
         notice = `Extension loaded: ${ext.name} ${ext.version}`
       } catch (err: any) {
         notice = `Could not load extension: ${err?.message || err}`
       }
       broadcast(); return true
     }
+    case "toggle-extension": {
+      const targetPath = String(payload.path || "")
+      const item = settings.extensionItems.find((e) => e.path === targetPath)
+      if (!item) return false
+      const ses = await configureSession("standard")
+      item.enabled = !item.enabled
+      if (item.enabled) {
+        try {
+          const ext = await ses.loadExtension(item.path, { allowFileAccess: true })
+          item.id = ext.id
+          notice = `Enabled ${item.name}`
+        } catch (err: any) {
+          item.enabled = false
+          notice = `Could not enable ${item.name}: ${err?.message || err}`
+        }
+      } else {
+        if (item.id) ses.removeExtension(item.id)
+        notice = `Disabled ${item.name}`
+      }
+      settings.extensions = settings.extensionItems.filter((e) => e.enabled).map((e) => e.path)
+      broadcast(); return true
+    }
     case "remove-extension": {
-      settings.extensions = settings.extensions.filter((e) => e !== payload.path)
-      notice = "Extension removed (restart Aether to fully unload)"
+      const targetPath = String(payload.path || "")
+      const item = settings.extensionItems.find((e) => e.path === targetPath)
+      if (item?.id) {
+        const ses = await configureSession("standard")
+        ses.removeExtension(item.id)
+      }
+      settings.extensionItems = settings.extensionItems.filter((e) => e.path !== targetPath)
+      settings.extensions = settings.extensionItems.filter((e) => e.enabled).map((e) => e.path)
+      notice = "Extension removed"
       broadcast(); return true
     }
     case "list-extensions": {
@@ -1384,18 +1553,90 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
     }
     case "install-app": {
       if (!tab || tab.url === "aether://newtab") return false
-      const name = (tab.title || hostName(tab.url)).replace(/[\\/:*?"<>|]/g, "").slice(0, 40) || "Web App"
+      const hasManifest = !!tab.pwaEligible
+      const targetUrl = tab.pwaEligible?.startUrl || tab.url
+      const appOrigin = originOf(targetUrl)
+      if (!appOrigin) return false
+      const rawName = tab.pwaEligible?.name || tab.title || hostName(targetUrl)
+      const name = rawName.replace(/[\\/:*?"<>|]/g, "").slice(0, 40) || "Web App"
       const desktop = app.getPath("desktop")
+      const shortcutPath = path.join(desktop, `${name}.lnk`)
+      let ok = false
       if (process.platform === "win32") {
-        const ok = shell.writeShortcutLink(path.join(desktop, `${name}.lnk`), {
+        ok = shell.writeShortcutLink(shortcutPath, {
           target: process.execPath,
-          args: `--app=${tab.url}`,
-          description: `${name} — installed from Aether`,
+          args: `--app=${targetUrl}`,
+          description: `${name} — ${hasManifest ? "installed PWA" : "shortcut"} from Aether`,
         })
-        notice = ok ? `Installed "${name}" to your Desktop` : "Could not create desktop shortcut"
       } else {
-        fs.writeFileSync(path.join(desktop, `${name}.url`), `[InternetShortcut]\nURL=${tab.url}\n`)
-        notice = `Shortcut for "${name}" saved to Desktop`
+        fs.writeFileSync(path.join(desktop, `${name}.url`), `[InternetShortcut]\nURL=${targetUrl}\n`)
+        ok = true
+      }
+      const appEntry: InstalledApp = {
+        id: randomUUID(), name, url: targetUrl, origin: appOrigin, hasManifest, installedAt: Date.now(),
+      }
+      settings.installedApps = [
+        ...settings.installedApps.filter((a) => a.origin !== appOrigin),
+        appEntry,
+      ]
+      notice = ok
+        ? hasManifest ? `Installed "${name}" web app` : `Created desktop shortcut for "${name}" (site has no web app manifest)`
+        : "Could not create desktop shortcut"
+      broadcast(); return true
+    }
+    case "uninstall-app": {
+      const appItem = settings.installedApps.find((a) => a.id === payload.id)
+      if (!appItem) return false
+      settings.installedApps = settings.installedApps.filter((a) => a.id !== payload.id)
+      try {
+        const lnk = path.join(app.getPath("desktop"), `${appItem.name}.lnk`)
+        if (fs.existsSync(lnk)) fs.unlinkSync(lnk)
+      } catch { /* ignore */ }
+      notice = `Uninstalled "${appItem.name}"`
+      broadcast(); return true
+    }
+    case "launch-app": {
+      const appItem = settings.installedApps.find((a) => a.id === payload.id)
+      if (appItem) void openAppWindow(appItem.url)
+      return true
+    }
+    case "export-bookmarks": {
+      if (!win) return false
+      const res = await dialog.showSaveDialog(win, {
+        defaultPath: "aether-bookmarks.html",
+        filters: [{ name: "Bookmarks HTML", extensions: ["html"] }],
+      })
+      if (res.canceled || !res.filePath) return false
+      fs.writeFileSync(res.filePath, serializeBookmarksHtml(bookmarks), "utf8")
+      notice = `Exported ${bookmarks.length} bookmarks`
+      broadcast(); return true
+    }
+    case "import-bookmarks": {
+      if (!win) return false
+      const res = await dialog.showOpenDialog(win, {
+        properties: ["openFile"],
+        filters: [{ name: "Bookmarks HTML", extensions: ["html", "htm"] }],
+      })
+      if (res.canceled || !res.filePaths[0]) return false
+      const imported = parseBookmarksHtml(fs.readFileSync(res.filePaths[0], "utf8"))
+      const existingUrls = new Set(bookmarks.map((b) => b.url))
+      const fresh = imported.filter((b) => !existingUrls.has(b.url))
+      bookmarks = [...fresh, ...bookmarks]
+      notice = `Imported ${fresh.length} new bookmark(s)`
+      broadcast(); return true
+    }
+    case "set-site-permission": {
+      const origin = String(payload.origin || "")
+      const perm = String(payload.permission || "")
+      const val = payload.value
+      if (!origin || !MANAGED_PERMISSIONS.has(perm)) return false
+      if (val === "reset") {
+        if (settings.sitePermissions[origin]) {
+          delete settings.sitePermissions[origin][perm]
+          if (!Object.keys(settings.sitePermissions[origin]).length) delete settings.sitePermissions[origin]
+        }
+      } else if (val === "allow" || val === "deny") {
+        settings.sitePermissions[origin] = { ...(settings.sitePermissions[origin] || {}), [perm]: val }
       }
       broadcast(); return true
     }
@@ -1403,7 +1644,7 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
       await shell.openPath(app.getPath("userData"))
       return true
     }
-    case "clear-downloads": downloads = downloads.filter((d) => d.state === "progressing"); broadcast(); return true
+    case "clear-downloads": downloads = downloads.filter((d) => d.state === "progressing" || d.state === "paused"); broadcast(); return true
     case "preconnect": {
       // Warm DNS+TCP+TLS while the user is still typing: navigation then
       // feels instant because the connection already exists.
@@ -1497,21 +1738,50 @@ async function createWindow() {
   }
 }
 
+try {
+  const bootRaw = JSON.parse(fs.readFileSync(path.join(app.getPath("userData"), "aether-store.json"), "utf8"))
+  if (bootRaw?.settings?.hardwareAcceleration === false) app.disableHardwareAcceleration()
+} catch { /* first run */ }
 app.commandLine.appendSwitch("enable-gpu-rasterization")
 app.commandLine.appendSwitch("enable-zero-copy")
 app.commandLine.appendSwitch("ignore-gpu-blocklist")
 
+async function detectPwaManifest(tab: TabState, wc: WebContents) {
+  if (tab.mode === "tor" || tab.mode === "private") { tab.pwaEligible = undefined; return }
+  const pageUrl = wc.getURL()
+  if (!/^https?:\/\//i.test(pageUrl)) { tab.pwaEligible = undefined; return }
+  try {
+    const manifestHref: string | null = await wc.executeJavaScript(
+      `document.querySelector('link[rel="manifest"]')?.href || null`,
+    ).catch(() => null)
+    if (!manifestHref) { tab.pwaEligible = undefined; broadcast(); return }
+    const res = await wc.session.fetch(manifestHref)
+    if (!res.ok) { tab.pwaEligible = undefined; return }
+    const manifest: any = await res.json()
+    const name = String(manifest.name || manifest.short_name || tab.title || hostName(pageUrl)).trim()
+    const startUrl = manifest.start_url ? new URL(String(manifest.start_url), pageUrl).toString() : pageUrl
+    if (isAllowedNavigationUrl(startUrl)) {
+      tab.pwaEligible = { name, startUrl, manifestUrl: manifestHref }
+      broadcast()
+    }
+  } catch {
+    tab.pwaEligible = undefined
+  }
+}
+
 async function openAppWindow(url: string) {
   if (!isAllowedNavigationUrl(url) || url === "aether://newtab") return
+  const appOrigin = originOf(url)
+  const appPartition = appOrigin ? `persist:aether-app-${encodeURIComponent(appOrigin)}` : "persist:aether-standard"
+  const appSes = session.fromPartition(appPartition)
   const appWin = new BrowserWindow({
     width: 1100, height: 800, title: hostName(url),
-    backgroundColor: settings.theme === "white" ? "#ffffff" : "#0a0a0a",
+    backgroundColor: currentResolvedTheme() === "white" ? "#ffffff" : "#0a0a0a",
     webPreferences: {
       sandbox: true, contextIsolation: true, nodeIntegration: false,
-      session: await configureSession("standard"),
+      session: appSes,
     },
   })
-  void initAdblocker()
   await appWin.loadURL(url).catch(() => undefined)
   appWin.focus()
 }

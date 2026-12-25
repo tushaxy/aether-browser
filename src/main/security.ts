@@ -36,6 +36,25 @@ export function isAllowedExternalProtocol(raw: string): boolean {
   return /^(mailto|tel|sms):/i.test(raw.trim())
 }
 
+export function getRegistrableSite(rawUrl: string): string {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase()
+    const parts = host.split(".").filter(Boolean)
+    if (parts.length <= 2) return host
+    return parts.slice(-2).join(".")
+  } catch {
+    return ""
+  }
+}
+
+export function isThirdPartyRequest(requestUrl: string, firstPartyUrl?: string): boolean {
+  if (!firstPartyUrl) return false
+  const reqSite = getRegistrableSite(requestUrl)
+  const docSite = getRegistrableSite(firstPartyUrl)
+  if (!reqSite || !docSite) return false
+  return reqSite !== docSite
+}
+
 export function normalizeInput(input: string, searchEngine: SearchEngine = "duckduckgo"): string {
   const value = input.trim()
   if (!value) return "aether://newtab"
@@ -145,6 +164,12 @@ const KNOWN_ACTIONS = new Set<string>([
   "open-checkout",
   "reset-settings",
   "dismiss-notice",
+  "export-bookmarks",
+  "import-bookmarks",
+  "set-site-permission",
+  "toggle-extension",
+  "uninstall-app",
+  "launch-app",
 ])
 
 export function isValidIpcAction(action: string, payload: unknown): boolean {

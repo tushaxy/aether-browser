@@ -4,7 +4,9 @@ export interface TabState {
   id: string; url: string; title: string; favicon: string; loading: boolean
   canBack: boolean; canForward: boolean; pinned: boolean; muted: boolean
   audible: boolean; mode: Mode; workspaceId: string; hibernated: boolean
-  blocked: number; zoom: number; error?: string; createdAt: number; lastActiveAt: number
+  blocked: number; zoom: number; error?: string
+  pwaEligible?: { name: string; startUrl: string; manifestUrl: string }
+  createdAt: number; lastActiveAt: number
 }
 export interface Workspace { id: string; name: string; color: string }
 export interface Bookmark { id: string; title: string; url: string; favicon: string; createdAt: number }
@@ -12,6 +14,14 @@ export interface HistoryItem { id: string; title: string; url: string; favicon: 
 export interface DownloadState {
   id: string; filename: string; url: string; path: string
   received: number; total: number; state: string; startedAt: number; speed?: number
+  dangerous?: boolean; sourceHost?: string
+}
+export interface ExtensionItem {
+  path: string; id?: string; name: string; version: string; enabled: boolean
+  permissions: string[]; broadPermissions: boolean
+}
+export interface InstalledApp {
+  id: string; name: string; url: string; origin: string; hasManifest: boolean; installedAt: number
 }
 export interface ShortcutItem { id: string; name: string; url: string }
 export type ThemePreference = "black" | "white" | "system"
@@ -27,6 +37,8 @@ export interface Settings {
   httpsUpgrade: boolean; blockThirdPartyCookies: boolean; memorySaver: boolean
   torHost: string; torPort: number
   vpnType: "socks5" | "http" | "https"; vpnHost: string; vpnPort: number; vpnMode: "free" | "custom"; uiVersion: number; extensions: string[]
+  extensionItems: ExtensionItem[]; installedApps: InstalledApp[]
+  sitePermissions: Record<string, Record<string, "allow" | "deny">>
   fontSize: number; hardwareAcceleration: boolean; batterySaver: boolean
   doNotTrack: boolean; askDownloadLocation: boolean
   language: string; startupBehavior: "restore" | "newtab" | "homepage"
@@ -45,6 +57,7 @@ export interface BrowserState {
   adblockReady: boolean; aiOpen: boolean
   notice: string; reader: { title: string; text: string; url: string } | null
   platform: string; version: string
+  versions: { electron: string; chrome: string; node: string }
 }
 
 declare global {

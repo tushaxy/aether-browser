@@ -59,6 +59,9 @@ function makeState(overrides: Partial<BrowserState> = {}): BrowserState {
       vpnMode: "free",
       uiVersion: 2,
       extensions: [],
+      extensionItems: [],
+      installedApps: [],
+      sitePermissions: {},
       fontSize: 16,
       hardwareAcceleration: true,
       batterySaver: true,
@@ -84,6 +87,7 @@ function makeState(overrides: Partial<BrowserState> = {}): BrowserState {
     reader: null,
     platform: "win32",
     version: "6.1.0",
+    versions: { electron: "35.0.0", chrome: "134.0.0", node: "22.0.0" },
     ...overrides,
   }
 }
