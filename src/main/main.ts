@@ -35,6 +35,14 @@ import { isDangerousDownload } from "./downloads"
 import { parseBookmarksHtml, serializeBookmarksHtml } from "./bookmarks"
 import { isShieldActiveForUrl, parseWireGuardConf, toggleHostException, type WireGuardConfig } from "./network"
 import {
+  buildMusePromptMessages,
+  DEFAULT_MUSE_CONFIG,
+  isMuseConfigured,
+  parseProposedActions,
+  type MuseConfig,
+  type MuseMessage,
+} from "./muse"
+import {
   DEFAULT_SHORTCUTS,
   resolveTheme,
   resolveWebsiteColorScheme,
@@ -100,6 +108,7 @@ interface Settings {
   extensionItems: ExtensionItem[]
   installedApps: InstalledApp[]
   sitePermissions: Record<string, Record<string, "allow" | "deny">>
+  museConfig: MuseConfig
   fontSize: number
   hardwareAcceleration: boolean
   batterySaver: boolean
@@ -141,6 +150,7 @@ const DEFAULT_SETTINGS: Settings = {
   extensionItems: [],
   installedApps: [],
   sitePermissions: {},
+  museConfig: { ...DEFAULT_MUSE_CONFIG },
   fontSize: 16,
   hardwareAcceleration: true,
   batterySaver: true,
@@ -204,7 +214,9 @@ let adblockReady = false
 let adblockUpdatedAt: number | null = null
 let customWireGuard: WireGuardConfig | null = null
 let aiOpen = false
-let aiView: WebContentsView | null = null
+let museMessages: MuseMessage[] = []
+let museBusy = false
+let museError = ""
 let notice = ""
 let reader: { title: string; text: string; url: string } | null = null
 let findResult: { activeMatchOrdinal: number; matches: number } | null = null
@@ -289,7 +301,12 @@ function snapshot() {
     resolvedTheme: currentResolvedTheme(),
     findResult,
     canReopenClosed: closedTabs.length > 0,
-    torStatus, torBootstrap, torDetail, vpnStatus, vpnDetail, vpnConnectedAt, vpnExitIp, adblockReady, adblockUpdatedAt, aiOpen, notice, reader,
+    torStatus, torBootstrap, torDetail, vpnStatus, vpnDetail, vpnConnectedAt, vpnExitIp, adblockReady, adblockUpdatedAt, aiOpen,
+    museKeyConfigured: !!loadMuseApiKey(),
+    museMessages,
+    museBusy,
+    museError,
+    notice, reader,
     platform: process.platform,
     version: app.getVersion(),
     versions: {
@@ -803,15 +820,6 @@ function layoutViews() {
       if (!win.contentView.children.includes(view)) win.contentView.addChildView(view)
     } else if (win.contentView.children.includes(view)) {
       win.contentView.removeChildView(view)
-    }
-  }
-  if (aiView && win) {
-    if (aiOpen && !layout.overlay) {
-      if (!win.contentView.children.includes(aiView)) win.contentView.addChildView(aiView)
-      const aiTop = Math.max(0, Math.min(height - 120, layout.aiTop || 220))
-      aiView.setBounds({ x: width - layout.right, y: aiTop, width: layout.right, height: Math.max(0, height - aiTop) })
-    } else if (win.contentView.children.includes(aiView)) {
-      win.contentView.removeChildView(aiView)
     }
   }
   const active = views.get(activeTabId)
@@ -1344,19 +1352,153 @@ function stopWarp(updateUi = true) {
   }
 }
 
-// ---- Muse AI sidebar (right dock, sign in with your Muse account) ----
-async function ensureAiView(): Promise<WebContentsView> {
-  if (aiView && !aiView.webContents.isDestroyed()) return aiView
-  const ses = session.fromPartition("persist:aether-ai")
-  aiView = new WebContentsView({
-    webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false },
+// ---- Muse AI Assistant (native right-side companion, streaming + safeStorage) ----
+function museSecretPath() { return path.join(app.getPath("userData"), "muse-secret.json") }
+
+function saveMuseApiKey(apiKey: string) {
+  const trimmed = apiKey.trim()
+  if (!trimmed) {
+    try { if (fs.existsSync(museSecretPath())) fs.unlinkSync(museSecretPath()) } catch { /* ignore */ }
+    return
+  }
+  const sealed = sealSecret(trimmed)
+  fs.mkdirSync(path.dirname(museSecretPath()), { recursive: true })
+  fs.writeFileSync(museSecretPath(), JSON.stringify(sealed), { mode: 0o600 })
+}
+
+function loadMuseApiKey(): string {
+  try {
+    const raw = JSON.parse(fs.readFileSync(museSecretPath(), "utf8"))
+    return unsealSecret(raw.plain, raw.encrypted)
+  } catch {
+    return ""
+  }
+}
+
+async function extractVisiblePageText(wc: WebContents): Promise<string> {
+  return wc.executeJavaScript(`(() => {
+    if (!document.body) return "";
+    const clone = document.body.cloneNode(true);
+    clone.querySelectorAll("script,style,noscript,input[type='password'],[autocomplete*='cc-']").forEach((el) => el.remove());
+    return (clone.innerText || "").replace(/\\s+/g, " ").slice(0, 8000);
+  })()`).catch(() => "")
+}
+
+async function streamMuseCompletion(
+  cfg: MuseConfig,
+  apiKey: string,
+  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>,
+  onDelta: (chunk: string) => void,
+): Promise<string> {
+  let full = ""
+  if (cfg.provider === "ollama") {
+    const base = (cfg.baseUrl || "http://127.0.0.1:11434").replace(/\/+$/, "")
+    const res = await fetch(`${base}/api/chat`, {
+      signal: AbortSignal.timeout(45000),
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: cfg.model || "llama3.2", messages, stream: true }),
+    })
+    if (!res.ok) throw new Error(`Ollama error (${res.status}): ${await res.text().catch(() => res.statusText)}`)
+    const readerStream = res.body?.getReader()
+    if (!readerStream) return ""
+    const dec = new TextDecoder()
+    let buf = ""
+    while (true) {
+      const { value, done } = await readerStream.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      const lines = buf.split("\n")
+      buf = lines.pop() || ""
+      for (const line of lines) {
+        if (!line.trim()) continue
+        try {
+          const obj = JSON.parse(line)
+          const delta = obj?.message?.content || ""
+          if (delta) { full += delta; onDelta(full) }
+        } catch { /* partial line */ }
+      }
+    }
+    return full
+  }
+
+  if (cfg.provider === "gemini") {
+    const model = encodeURIComponent(cfg.model || "gemini-2.0-flash")
+    const systemText = messages.find((m) => m.role === "system")?.content || ""
+    const contents = messages.filter((m) => m.role !== "system").map((m) => ({
+      role: m.role === "assistant" ? "model" : "user",
+      parts: [{ text: m.content }],
+    }))
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`,
+      {
+        signal: AbortSignal.timeout(45000),
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify({
+          systemInstruction: systemText ? { parts: [{ text: systemText }] } : undefined,
+          contents,
+        }),
+      },
+    )
+    if (res.status === 429) throw new Error("Rate limited by Gemini API. Wait a moment and retry.")
+    if (!res.ok) throw new Error(`Gemini API error (${res.status}): ${await res.text().catch(() => res.statusText)}`)
+    const readerStream = res.body?.getReader()
+    if (!readerStream) return ""
+    const dec = new TextDecoder()
+    let buf = ""
+    while (true) {
+      const { value, done } = await readerStream.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      const lines = buf.split("\n")
+      buf = lines.pop() || ""
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue
+        const payload = line.slice(5).trim()
+        if (!payload || payload === "[DONE]") continue
+        try {
+          const obj = JSON.parse(payload)
+          const delta = obj?.candidates?.[0]?.content?.parts?.[0]?.text || ""
+          if (delta) { full += delta; onDelta(full) }
+        } catch { /* ignore */ }
+      }
+    }
+    return full
+  }
+
+  // OpenAI / OpenAI-compatible
+  const base = (cfg.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "")
+  const res = await fetch(`${base}/chat/completions`, {
+    signal: AbortSignal.timeout(45000),
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ model: cfg.model || "gpt-4o-mini", messages, stream: true }),
   })
-  aiView.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) void createTab(url, "standard", activeWorkspaceId, true)
-    return { action: "deny" }
-  })
-  await aiView.webContents.loadURL("https://muse.ai").catch(() => undefined)
-  return aiView
+  if (res.status === 429) throw new Error("Rate limited by AI provider. Wait a moment and retry.")
+  if (!res.ok) throw new Error(`Provider error (${res.status}): ${await res.text().catch(() => res.statusText)}`)
+  const readerStream = res.body?.getReader()
+  if (!readerStream) return ""
+  const dec = new TextDecoder()
+  let buf = ""
+  while (true) {
+    const { value, done } = await readerStream.read()
+    if (done) break
+    buf += dec.decode(value, { stream: true })
+    const lines = buf.split("\n")
+    buf = lines.pop() || ""
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue
+      const payload = line.slice(5).trim()
+      if (!payload || payload === "[DONE]") continue
+      try {
+        const obj = JSON.parse(payload)
+        const delta = obj?.choices?.[0]?.delta?.content || ""
+        if (delta) { full += delta; onDelta(full) }
+      } catch { /* ignore */ }
+    }
+  }
+  return full
 }
 
 function tcpCheck(host: string, port: number, timeout = 1800): Promise<boolean> {
@@ -1431,6 +1573,7 @@ function handleShortcut(input: Electron.Input): boolean {
   if (mod && key === "d") { sendUi("bookmark"); return true }
   if (mod && key === "h") { sendUi("history"); return true }
   if (mod && key === "j") { sendUi("downloads"); return true }
+  if (mod && input.shift && key === "m") { sendUi("toggle-ai"); return true }
   if (mod && (key === "=" || key === "+")) { void zoomActive(0.1); return true }
   if (mod && key === "-") { void zoomActive(-0.1); return true }
   if (mod && key === "0") { void zoomActive(0, true); return true }
@@ -1673,21 +1816,120 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
     }
     case "toggle-ai": {
       aiOpen = payload.open !== undefined ? !!payload.open : !aiOpen
-      if (aiOpen) await ensureAiView()
       layoutViews(); broadcast(); return aiOpen
     }
-    case "ai-ask": {
-      aiOpen = true
-      await ensureAiView()
-      let context = ""
-      if (view && tab && tab.url !== "aether://newtab") {
-        const text = await view.webContents.executeJavaScript(
-          `document.body ? document.body.innerText.replace(/\\s+/g,' ').slice(0,6000) : ''`).catch(() => "")
-        context = `\n\nPage: ${tab.title}\nURL: ${tab.url}\n\n${text}`
+    case "muse-save-config": {
+      settings.museConfig = { ...settings.museConfig, ...(payload.config || {}) }
+      if (typeof payload.apiKey === "string") saveMuseApiKey(payload.apiKey)
+      museError = ""
+      notice = "Muse configuration updated"
+      broadcast(); return true
+    }
+    case "muse-clear-chat": {
+      museMessages = []
+      museError = ""
+      broadcast(); return true
+    }
+    case "muse-send": {
+      const prompt = String(payload.prompt || "").trim()
+      if (!prompt) return false
+      const cfg = settings.museConfig || DEFAULT_MUSE_CONFIG
+      const apiKey = loadMuseApiKey()
+      if (!isMuseConfigured(cfg, !!apiKey)) {
+        museError = "Configure a local Ollama URL or cloud API key before messaging Muse."
+        broadcast(); return false
       }
-      clipboard.writeText(`${payload.prompt || "Summarize this page"}${context}`)
-      notice = "Prompt copied — paste it into Muse AI on the right (Ctrl+V)."
-      layoutViews(); broadcast(); return true
+      museBusy = true
+      museError = ""
+      const userMsg: MuseMessage = {
+        id: randomUUID(),
+        role: "user",
+        content: prompt,
+        pageUrl: cfg.sharePageContext && tab ? tab.url : undefined,
+        createdAt: Date.now(),
+      }
+      museMessages = [...museMessages, userMsg]
+      const streamId = randomUUID()
+      broadcast()
+
+      const contexts: Array<{ title: string; url: string; text: string }> = []
+      if (cfg.sharePageContext) {
+        const targetTabs = payload.compareTabs
+          ? tabs.filter((t) => t.workspaceId === activeWorkspaceId && t.url !== "aether://newtab" && t.mode !== "private" && t.mode !== "tor").slice(0, 4)
+          : (tab && tab.url !== "aether://newtab" ? [tab] : [])
+        for (const t of targetTabs) {
+          const v = views.get(t.id)
+          if (v && !v.webContents.isDestroyed()) {
+            const text = await extractVisiblePageText(v.webContents)
+            contexts.push({ title: t.title, url: t.url, text })
+          }
+        }
+      }
+
+      try {
+        const promptMessages = buildMusePromptMessages(prompt, museMessages.slice(0, -1), contexts)
+        const rawReply = await streamMuseCompletion(cfg, apiKey, promptMessages, (partial) => {
+          win?.webContents.send("aether:ai-stream", { id: streamId, text: partial, done: false })
+        })
+        const { cleanText, actions } = parseProposedActions(rawReply, () => randomUUID())
+        const assistantMsg: MuseMessage = {
+          id: streamId,
+          role: "assistant",
+          content: cleanText || rawReply,
+          createdAt: Date.now(),
+          actions: actions.length ? actions : undefined,
+        }
+        museMessages = [...museMessages, assistantMsg]
+        win?.webContents.send("aether:ai-stream", { id: streamId, text: assistantMsg.content, done: true })
+      } catch (err: any) {
+        museError = err?.name === "TimeoutError"
+          ? "Request timed out — check network or Ollama status."
+          : (err?.message || "Muse request failed")
+      } finally {
+        museBusy = false
+        broadcast()
+      }
+      return true
+    }
+    case "muse-confirm-action": {
+      const msg = museMessages.find((m) => m.id === payload.messageId)
+      const act = msg?.actions?.find((a) => a.id === payload.actionId)
+      if (!act || act.status !== "pending") return false
+      try {
+        if (act.kind === "navigate") {
+          if (!isAllowedNavigationUrl(act.target) || !tab) {
+            act.status = "failed"; act.detail = "Blocked unsafe navigation URL"
+          } else {
+            await navigate(tab, act.target)
+            act.status = "executed"; act.detail = `Navigated to ${act.target}`
+          }
+        } else if (act.kind === "find_in_page") {
+          view?.webContents.findInPage(act.target, { forward: true, findNext: false })
+          act.status = "executed"; act.detail = `Highlighted "${act.target}" on page`
+        } else if (act.kind === "fill_field" && view) {
+          const ok = await view.webContents.executeJavaScript(`((sel, val) => {
+            const el = document.querySelector(sel);
+            if (!el || !("value" in el) || el.type === "password") return false;
+            el.focus(); el.value = val;
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            return true;
+          })(${JSON.stringify(act.target)}, ${JSON.stringify(act.value || "")})`).catch(() => false)
+          act.status = ok ? "executed" : "failed"
+          act.detail = ok ? `Filled ${act.target} (not submitted)` : `Field ${act.target} not found or protected`
+        }
+      } catch (err: any) {
+        act.status = "failed"; act.detail = err?.message || "Action failed"
+      }
+      broadcast(); return true
+    }
+    case "muse-reject-action": {
+      const msg = museMessages.find((m) => m.id === payload.messageId)
+      const act = msg?.actions?.find((a) => a.id === payload.actionId)
+      if (act && act.status === "pending") {
+        act.status = "rejected"; act.detail = "Cancelled by user"
+        broadcast()
+      }
+      return true
     }
     case "test-tor": {
       if (bundledTorPath()) ensureBundledTor()

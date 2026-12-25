@@ -177,6 +177,11 @@ const KNOWN_ACTIONS = new Set<string>([
   "tor-new-identity",
   "disconnect-vpn",
   "import-wireguard-conf",
+  "muse-send",
+  "muse-save-config",
+  "muse-clear-chat",
+  "muse-confirm-action",
+  "muse-reject-action",
 ])
 
 export function isValidIpcAction(action: string, payload: unknown): boolean {

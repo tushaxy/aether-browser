@@ -35,6 +35,7 @@ export default function App() {
   const [notes, setNotes] = useState(() => localStorage.getItem("aether-notes") || "")
   const [newWorkspace, setNewWorkspace] = useState("")
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null)
+  const [aiWidth, setAiWidth] = useState(400)
   const omniboxRef = useRef<HTMLInputElement>(null)
   const topChromeRef = useRef<HTMLDivElement>(null)
   const sidebarRef = useRef<HTMLElement>(null)
@@ -55,6 +56,7 @@ export default function App() {
       if (command === "bookmark") invoke("toggle-bookmark")
       if (command === "history") setPanel((p) => p === "history" ? "none" : "history")
       if (command === "downloads") setPanel((p) => p === "downloads" ? "none" : "downloads")
+      if (command === "toggle-ai") setPanel((p) => { const next = p === "ai" ? "none" : "ai"; invoke("toggle-ai", { open: next === "ai" }); return next })
     })
     return () => { offState(); offUi() }
   }, [])
@@ -141,7 +143,7 @@ export default function App() {
       ro?.disconnect()
       window.removeEventListener("resize", pushLayout)
     }
-  }, [state?.settings.verticalTabs, state?.settings.bookmarksBar, state?.settings.density, activeTab?.error, panel, findOpen, palette, state?.reader, state?.notice, suggestions.length])
+  }, [state?.settings.verticalTabs, state?.settings.bookmarksBar, state?.settings.density, activeTab?.error, panel, aiWidth, findOpen, palette, state?.reader, state?.notice, suggestions.length])
 
   const toggleAi = useCallback(() => {
     setPanel((p) => {
@@ -404,7 +406,34 @@ export default function App() {
 
         <AnimatePresence>
           {panel !== "none" && (
-            <motion.aside ref={panelRef} className={`panel ${panel === "ai" ? "ai-panel" : ""}`} initial={{ x: 380, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 380, opacity: 0 }} transition={{ type: "spring", bounce: .12, duration: .38 }}>
+            <motion.aside
+              ref={panelRef}
+              className={`panel ${panel === "ai" ? "ai-panel" : ""}`}
+              style={panel === "ai" ? { width: aiWidth, flexBasis: aiWidth } : undefined}
+              initial={{ x: 380, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 380, opacity: 0 }} transition={{ type: "spring", bounce: .12, duration: .38 }}
+            >
+              {panel === "ai" && (
+                <div
+                  className="panel-resizer"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize Muse panel"
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    const startX = e.clientX
+                    const startW = aiWidth
+                    const onMove = (ev: MouseEvent) => {
+                      setAiWidth(Math.max(300, Math.min(640, startW + (startX - ev.clientX))))
+                    }
+                    const onUp = () => {
+                      window.removeEventListener("mousemove", onMove)
+                      window.removeEventListener("mouseup", onUp)
+                    }
+                    window.addEventListener("mousemove", onMove)
+                    window.addEventListener("mouseup", onUp)
+                  }}
+                />
+              )}
               <div className="panel-head">
                 <strong>{panel === "ai" ? "Muse AI" : panel[0].toUpperCase() + panel.slice(1)}</strong>
                 <button className="icon-btn" aria-label="Close panel" onClick={() => { if (panel === "ai") invoke("toggle-ai", { open: false }); setPanel("none") }}><X size={16} /></button>

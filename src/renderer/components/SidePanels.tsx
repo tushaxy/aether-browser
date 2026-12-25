@@ -6,6 +6,7 @@ import {
 import type { BrowserState, Mode, TabState } from "../types"
 import { DownloadsPanel } from "./DownloadsPanel"
 import { NetworkPanel } from "./NetworkPanel"
+import { MusePanel } from "./MusePanel"
 import { isShieldActiveForUrl } from "../../main/network"
 
 export type Panel = "none" | "history" | "bookmarks" | "downloads" | "settings" | "shield" | "network" | "notes" | "ai" | "premium"
@@ -158,18 +159,7 @@ export function SidePanelContent({
   }
 
   if (panel === "ai") {
-    return (
-      <div ref={aiHeadRef} className="ai-head">
-        <p>Sign in with your Muse account below. Muse can read and work with the page you are on:</p>
-        <div className="grid-actions">
-          <button onClick={() => invoke("ai-ask", { prompt: "Summarize this page in simple points." })}>Summarize page</button>
-          <button onClick={() => invoke("ai-ask", { prompt: "Explain this page like I am a beginner." })}>Explain simply</button>
-          <button onClick={() => invoke("ai-ask", { prompt: "What are the key facts and numbers on this page?" })}>Key facts</button>
-          <button onClick={() => invoke("ai-ask", { prompt: "Translate this page to Hindi." })}>Translate to Hindi</button>
-        </div>
-        <p className="empty">Buttons copy the page + question — paste into Muse with Ctrl+V.</p>
-      </div>
-    )
+    return <MusePanel state={state} activeTab={activeTab} invoke={invoke} />
   }
 
   if (panel === "premium") return <PremiumPanel state={state} invoke={invoke} />

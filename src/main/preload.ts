@@ -12,4 +12,9 @@ contextBridge.exposeInMainWorld("aether", {
     ipcRenderer.on("aether:ui", listener)
     return () => ipcRenderer.removeListener("aether:ui", listener)
   },
+  onAiStream: (callback: (chunk: { id: string; text: string; done: boolean }) => void) => {
+    const listener = (_event: unknown, chunk: { id: string; text: string; done: boolean }) => callback(chunk)
+    ipcRenderer.on("aether:ai-stream", listener)
+    return () => ipcRenderer.removeListener("aether:ai-stream", listener)
+  },
 })
