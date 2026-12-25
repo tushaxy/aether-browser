@@ -136,9 +136,12 @@ kbd {
 .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; z-index: 2; background: var(--bg); }
 .tab-strip {
   height: 46px; display: flex; align-items: center; gap: 4px; padding: 6px 10px;
-  background: var(--chrome); border-bottom: 1px solid var(--line); overflow-x: auto;
+  background: var(--chrome); border-bottom: 1px solid var(--line); overflow: hidden;
 }
-.tab-strip .tab { min-width: 150px; max-width: 220px; min-height: 32px; }
+.tabs-scroll { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tabs-scroll::-webkit-scrollbar { display: none; }
+.tab-strip .tab { min-width: 110px; max-width: 220px; min-height: 32px; flex-shrink: 1; }
+.new-tab-plus, .tab-strip .window-controls { flex: none; }
 .tab-strip .tab.pinned { min-width: 38px; }
 .spacer { flex: 1; }
 .toolbar {
@@ -477,3 +480,115 @@ kbd {
 .downloads-empty { text-align: center; padding: 48px 20px; color: var(--muted); }
 .downloads-empty strong { display: block; margin: 12px 0 4px; color: var(--text); }
 .downloads-empty p { margin: 0; font-size: 13px; }
+
+/* ===== Aether v6 — Safari-on-Mac feel, own identity =====
+   Apple spring curve, compact unified toolbar, pill address field,
+   tab pills, soft layered surfaces. Black/white palettes preserved. */
+:root { --spring: cubic-bezier(.32, 1.35, .42, 1); --ease-apple: cubic-bezier(.25, .1, .25, 1); }
+* { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+body { font-family: -apple-system, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, sans-serif; letter-spacing: -.01em; }
+button { transition: background .18s var(--ease-apple), transform .18s var(--spring), opacity .18s; }
+button:active { transform: scale(.96); }
+.icon-btn { border-radius: 9px; }
+.icon-btn:hover { background: var(--surface-hover); }
+.icon-btn.premium-on { color: #d4a017; }
+
+/* Tab pills like Safari */
+.tab-strip { gap: 6px; padding: 8px 10px 4px; align-items: center; }
+.tab-strip .tab {
+  border: 1px solid transparent; border-radius: 10px; min-height: 34px;
+  transition: background .22s var(--ease-apple), transform .3s var(--spring), box-shadow .22s;
+}
+.tab-strip .tab:hover { background: var(--surface-hover); transform: translateY(-1px); }
+.tab-strip .tab.active {
+  background: var(--surface); border-color: var(--line);
+  box-shadow: 0 4px 16px rgba(0,0,0,.14), 0 1px 3px rgba(0,0,0,.10);
+}
+.tab .tab-close { opacity: 0; transition: opacity .15s; border-radius: 50%; }
+.tab:hover .tab-close, .tab.active .tab-close { opacity: 1; }
+
+/* Unified pill address field */
+.toolbar { padding: 6px 12px 10px; gap: 8px; }
+.omnibox, .address-bar, .url-bar {
+  border-radius: 999px !important; border: 1px solid var(--line);
+  background: var(--surface); min-height: 38px;
+  transition: box-shadow .25s var(--ease-apple), border-color .25s, transform .3s var(--spring);
+}
+.omnibox:focus-within, .address-bar:focus-within {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--text) 10%, transparent), 0 8px 28px rgba(0,0,0,.14);
+  transform: scale(1.005);
+}
+.mode-btn { border-radius: 999px; }
+
+/* Start page — the finest front page */
+.newtab {
+  background:
+    radial-gradient(1100px 520px at 50% -8%, color-mix(in srgb, var(--text) 9%, transparent), transparent 62%),
+    var(--bg);
+  overflow-y: auto;
+}
+.hero { max-width: 880px; margin: 0 auto; padding: 9vh 28px 48px; text-align: center; }
+.hero .eyebrow { letter-spacing: .34em; text-transform: uppercase; font-size: 11px; color: var(--faint); }
+.hero h1 { font-size: clamp(44px, 6vw, 72px); font-weight: 650; letter-spacing: -.035em; margin: 6px 0 4px; }
+.hero .date { color: var(--muted); font-size: 15px; }
+.hero-search {
+  display: flex; align-items: center; gap: 12px; margin: 34px auto 30px; max-width: 680px;
+  padding: 16px 20px; border-radius: 999px; background: var(--surface);
+  border: 1px solid var(--line); box-shadow: 0 18px 50px rgba(0,0,0,.13), 0 2px 8px rgba(0,0,0,.08);
+  transition: box-shadow .3s var(--ease-apple), transform .35s var(--spring);
+}
+.hero-search:focus-within { transform: scale(1.015); box-shadow: 0 24px 64px rgba(0,0,0,.17), 0 0 0 4px color-mix(in srgb, var(--text) 9%, transparent); }
+.hero-search input { flex: 1; border: 0; outline: 0; background: transparent; font-size: 16.5px; color: var(--text); }
+.hero-search kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 2px 7px; font-size: 11px; color: var(--faint); }
+.shortcuts { display: flex; justify-content: center; gap: 18px; flex-wrap: wrap; }
+.shortcuts button {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  border: 0; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 550;
+}
+.fav-tile {
+  width: 60px; height: 60px; display: grid; place-items: center; border-radius: 17px;
+  background: var(--surface); border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgba(0,0,0,.10), inset 0 1px 0 color-mix(in srgb, var(--text) 7%, transparent);
+}
+.fav-tile img { width: 30px; height: 30px; border-radius: 7px; }
+.start-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 36px; text-align: left; }
+.start-card {
+  padding: 18px; border-radius: 20px; background: var(--surface); border: 1px solid var(--line);
+  box-shadow: 0 10px 32px rgba(0,0,0,.08); transition: transform .35s var(--spring), box-shadow .3s;
+}
+.start-card:hover { transform: translateY(-3px); box-shadow: 0 18px 44px rgba(0,0,0,.12); }
+.start-card h4 { margin: 0 0 10px; display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.start-card p { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.big-num { font-size: 38px; font-weight: 680; letter-spacing: -.03em; }
+.continue-row { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 8px; border: 0; border-radius: 9px; background: transparent; color: var(--text); text-align: left; }
+.continue-row:hover { background: var(--surface-hover); }
+.continue-row img { width: 16px; height: 16px; border-radius: 4px; }
+.continue-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.mode-cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 14px; }
+.mode-cards button {
+  padding: 16px; border-radius: 18px; border: 1px solid var(--line); background: var(--surface);
+  display: flex; flex-direction: column; align-items: flex-start; gap: 5px; text-align: left; color: var(--text);
+  transition: transform .35s var(--spring), box-shadow .3s, border-color .2s;
+}
+.mode-cards button:hover { transform: translateY(-3px) scale(1.01); box-shadow: 0 16px 40px rgba(0,0,0,.12); }
+.mode-cards button.active { border-color: var(--text); box-shadow: 0 0 0 1px var(--text), 0 14px 36px rgba(0,0,0,.12); }
+.mode-cards small { color: var(--muted); } .mode-cards em { color: var(--faint); font-style: normal; font-size: 11.5px; text-transform: capitalize; }
+.privacy-strip { display: flex; justify-content: center; gap: 22px; margin-top: 26px; color: var(--faint); font-size: 12.5px; flex-wrap: wrap; }
+.privacy-strip span { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Panels + premium */
+.panel { border-radius: 22px 0 0 22px; box-shadow: -24px 0 70px rgba(0,0,0,.20); }
+.premium-hero { text-align: center; padding: 22px 10px 6px; }
+.premium-hero h3 { font-size: 24px; letter-spacing: -.02em; margin: 10px 0 6px; }
+.premium-hero p { color: var(--muted); line-height: 1.55; font-size: 13.5px; }
+.plan-card { border: 1px solid var(--line); border-radius: 18px; padding: 18px; margin: 14px 0; background: var(--surface); }
+.plan-card.featured { border-color: var(--text); box-shadow: 0 16px 44px rgba(0,0,0,.13); }
+.plan-card span { color: var(--muted); font-weight: 600; font-size: 12.5px; text-transform: uppercase; letter-spacing: .08em; }
+.plan-card strong { display: block; font-size: 34px; letter-spacing: -.03em; margin: 4px 0 10px; }
+.plan-card strong small { font-size: 14px; color: var(--muted); }
+.plan-card ul { margin: 0 0 14px; padding-left: 18px; color: var(--muted); line-height: 1.75; font-size: 13.5px; }
+.load-bar { height: 2.5px; border-radius: 99px; }
+@media (max-width: 900px) { .start-grid, .mode-cards { grid-template-columns: 1fr 1fr; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+.fav-tile { position: relative; font-size: 24px; font-weight: 680; }
+.fav-tile img { position: absolute; inset: 0; margin: auto; background: var(--surface); }

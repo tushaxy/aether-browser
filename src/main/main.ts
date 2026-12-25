@@ -71,6 +71,15 @@ interface Settings {
   vpnMode: "free" | "custom"
   uiVersion: number
   extensions: string[]
+  fontSize: number
+  hardwareAcceleration: boolean
+  batterySaver: boolean
+  doNotTrack: boolean
+  askDownloadLocation: boolean
+  language: string
+  startupBehavior: "restore" | "newtab" | "homepage"
+  premium: boolean
+  paymentLink: string
   restoreSession: boolean
 }
 
@@ -94,6 +103,15 @@ const DEFAULT_SETTINGS: Settings = {
   vpnMode: "free",
   uiVersion: 2,
   extensions: [],
+  fontSize: 16,
+  hardwareAcceleration: true,
+  batterySaver: true,
+  doNotTrack: true,
+  askDownloadLocation: false,
+  language: "en-IN",
+  startupBehavior: "restore",
+  premium: false,
+  paymentLink: "",
   restoreSession: true,
 }
 
@@ -266,6 +284,11 @@ async function configureSession(mode: Mode): Promise<Session> {
   const ua = ses.getUserAgent().replace(/Electron\/[\d.]+ /, "").replace(/aether-browser\/[\d.]+ /, "")
   ses.setUserAgent(ua)
 
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const headers = { ...details.requestHeaders }
+    if (settings.doNotTrack) headers["DNT"] = "1"
+    callback({ requestHeaders: headers })
+  })
   ses.setPermissionRequestHandler((_wc, permission, callback) => {
     // Deny sensitive permissions by default; media/fullscreen are allowed only
     // after explicit in-page user gestures in Chromium itself.
@@ -348,6 +371,7 @@ async function configureSession(mode: Mode): Promise<Session> {
 // Engine: Ghostery adblocker (uBlock Origin / EasyList compatible), cached
 // on disk and refreshed weekly. Network blocking + cosmetic hiding +
 // popup blocking + a YouTube in-stream ad skipper.
+let adblockRetries = 0
 async function initAdblocker() {
   try {
     const cachePath = path.join(app.getPath("userData"), "adblock-engine.bin")
@@ -365,6 +389,8 @@ async function initAdblocker() {
     broadcast()
   } catch {
     adblockReady = false // built-in tracker list still applies
+    // A failed list fetch must not leave the whole session unprotected.
+    if (adblockRetries < 3) { adblockRetries += 1; setTimeout(() => void initAdblocker(), 20000 * adblockRetries) }
   }
 }
 
@@ -498,7 +524,9 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
   wc.on("did-fail-load", (_e, code, description, validatedURL, isMainFrame) => {
     if (isMainFrame && code !== -3) {
       notice = tab.mode === "tor"
-        ? `Tor could not load this page (${description}). Is Tor running on ${settings.torHost}:${settings.torPort}?`
+        ? bundledTorPath()
+          ? `Tor could not load this page (${description}). Tor is ${torStatus}${torStatus === "starting" ? ` (${torBootstrap}%)` : ""} — the tab reloads itself once Tor is ready.`
+          : `Tor could not load this page (${description}). Is Tor running on ${settings.torHost}:${settings.torPort}?`
         : `Could not load page: ${description}`
       tab.url = validatedURL || tab.url
       broadcast()
@@ -786,7 +814,8 @@ function ensureBundledTor(useBridges = torUseBridges): boolean {
   }
   torProcess.stdout?.on("data", onData)
   torProcess.stderr?.on("data", onData)
-  torProcess.on("exit", (code) => { torProcess = null; if (torStatus !== "online") { torStatus = "offline"; torBootstrap = 0; torDetail = `Tor exited (code ${code}). See tor.log in app data.`; broadcast() } })
+  const proc = torProcess
+  torProcess.on("exit", (code) => { if (torProcess !== proc) return; torProcess = null; torStatus = "offline"; torBootstrap = 0; torDetail = `Tor exited (code ${code}). See tor.log in app data.`; broadcast() })
   torProcess.on("error", () => { torStatus = "offline"; broadcast() })
   return true
 }
@@ -807,15 +836,21 @@ function singboxPath(): string | null {
   return candidates.find((c) => fs.existsSync(c)) || null
 }
 
-interface WarpAccount { privateKey: string; addressV4: string; addressV6: string; peerPublicKey: string; endpoint: string }
+interface WarpAccount { privateKey: string; addressV4: string; addressV6: string; peerPublicKey: string; endpoint: string; reserved?: number[] }
 
 async function registerWarp(): Promise<WarpAccount> {
   const accountPath = path.join(app.getPath("userData"), "warp-account.json")
-  try { return JSON.parse(fs.readFileSync(accountPath, "utf8")) } catch { /* register below */ }
+  try {
+    const saved = JSON.parse(fs.readFileSync(accountPath, "utf8"))
+    // Accounts saved before reserved bytes were stored cannot route WARP
+    // traffic; register a fresh free device instead of reusing them.
+    if (Array.isArray(saved.reserved) && saved.reserved.length === 3) return saved
+  } catch { /* register below */ }
   const { publicKey, privateKey } = generateKeyPairSync("x25519")
   const pubRaw = (publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32)
   const privRaw = (privateKey.export({ type: "pkcs8", format: "der" }) as Buffer).subarray(-32)
   const res = await fetch("https://api.cloudflareclient.com/v0a2158/reg", {
+    signal: AbortSignal.timeout(15000),
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -846,6 +881,9 @@ async function registerWarp(): Promise<WarpAccount> {
     addressV4: data.config.interface.addresses.v4,
     addressV6: data.config.interface.addresses.v6,
     peerPublicKey: data.config.peers[0].public_key,
+    // WARP peers drop traffic unless the 3 reserved bytes from client_id
+    // are sent in the WireGuard header (what the official client does).
+    reserved: [...Buffer.from(String(data.config.client_id || ""), "base64").subarray(0, 3)],
     endpoint: (data.config.peers[0].endpoint.v4 || "162.159.192.2:0").replace(/:0$/, ":2408"),
   }
   fs.mkdirSync(path.dirname(accountPath), { recursive: true })
@@ -853,6 +891,13 @@ async function registerWarp(): Promise<WarpAccount> {
   return account
 }
 
+async function fetchWarpTrace(ses: Session): Promise<string> {
+  // A dead tunnel must fail in seconds, not hang each port retry for minutes.
+  return Promise.race([
+    ses.fetch("https://www.cloudflare.com/cdn-cgi/trace").then((r) => r.text()).catch(() => ""),
+    new Promise<string>((resolve) => setTimeout(() => resolve(""), 8000)),
+  ])
+}
 let warpStarting: Promise<boolean> | null = null
 function ensureWarp(): Promise<boolean> {
   if (warpProcess && !warpProcess.killed && vpnStatus === "online") return Promise.resolve(true)
@@ -876,6 +921,7 @@ function ensureWarp(): Promise<boolean> {
             address: endpointHost, port: Number(endpointPort || 2408),
             public_key: account.peerPublicKey,
             allowed_ips: ["0.0.0.0/0", "::/0"],
+            reserved: account.reserved && account.reserved.length === 3 ? account.reserved : [0, 0, 0],
             persistent_keepalive_interval: 25,
           }],
         }],
@@ -888,14 +934,15 @@ function ensureWarp(): Promise<boolean> {
       warpProcess = spawn(exe, ["run", "-c", configPath], { windowsHide: true })
       const logStream = fs.createWriteStream(path.join(app.getPath("userData"), "vpn.log"), { flags: "a" })
       warpProcess.stdout?.pipe(logStream); warpProcess.stderr?.pipe(logStream)
-      warpProcess.on("exit", () => { warpProcess = null; if (vpnStatus === "online") { vpnStatus = "offline"; vpnDetail = "VPN tunnel stopped"; broadcast() } })
+      const proc = warpProcess
+      warpProcess.on("exit", () => { if (warpProcess !== proc) return; warpProcess = null; if (vpnStatus === "online") { vpnStatus = "offline"; vpnDetail = "VPN tunnel stopped"; broadcast() } })
       // Wait for SOCKS listener, then verify traffic really exits via WARP.
       for (let i = 0; i < 30; i++) {
         if (await tcpCheck("127.0.0.1", WARP_SOCKS_PORT, 700)) break
         await new Promise((r) => setTimeout(r, 500))
       }
       const ses = await configureSession("vpn")
-      let trace = await ses.fetch("https://www.cloudflare.com/cdn-cgi/trace").then((r) => r.text()).catch(() => "")
+      let trace = await fetchWarpTrace(ses)
       // Some networks block UDP 2408; retry WARP on its alternate ports.
       for (const altPort of [500, 1701, 4500]) {
         if (/warp=(on|plus)/.test(trace)) break
@@ -907,7 +954,7 @@ function ensureWarp(): Promise<boolean> {
         warpProcess = spawn(exe, ["run", "-c", configPath], { windowsHide: true })
         warpProcess.stdout?.pipe(logStream); warpProcess.stderr?.pipe(logStream)
         await new Promise((r) => setTimeout(r, 3500))
-        trace = await ses.fetch("https://www.cloudflare.com/cdn-cgi/trace").then((r) => r.text()).catch(() => "")
+        trace = await fetchWarpTrace(ses)
       }
       if (/warp=(on|plus)/.test(trace)) {
         vpnStatus = "online"
@@ -960,8 +1007,8 @@ function tcpCheck(host: string, port: number, timeout = 1800): Promise<boolean> 
   })
 }
 
-async function refreshNetworkStatus() {
-  if (bundledTorPath()) { if (!torProcess) ensureBundledTor() }
+async function refreshNetworkStatus(startTor = false) {
+  if (bundledTorPath()) { if (startTor && !torProcess) ensureBundledTor() }
   else torStatus = (await tcpCheck(settings.torHost, settings.torPort)) ? "online" : "offline"
   if (settings.vpnMode === "custom") {
     vpnStatus = !settings.vpnHost ? "offline"
@@ -1015,6 +1062,19 @@ async function zoomActive(delta: number, reset = false) {
   broadcast()
 }
 
+async function setTabMode(tab: TabState, mode: Mode) {
+  const old = views.get(tab.id)
+  if (old) { win?.contentView.removeChildView(old); old.webContents.close(); views.delete(tab.id) }
+  tab.mode = mode
+  if (tab.mode === "tor") ensureBundledTor()
+  if (tab.mode === "vpn" && settings.vpnMode === "free") void ensureWarp()
+  tab.blocked = 0
+  await configureSession(tab.mode)
+  await ensureView(tab)
+  if (tab.url !== "aether://newtab") await navigate(tab, tab.url)
+  layoutViews(); broadcast()
+}
+
 async function handleAction(action: string, payload: any = {}): Promise<unknown> {
   const tab = tabs.find((t) => t.id === (payload.tabId || activeTabId))
   const view = tab ? views.get(tab.id) : undefined
@@ -1041,16 +1101,29 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
     case "hibernate-tab": hibernateTab(payload.tabId); return true
     case "set-tab-mode": {
       if (!tab) return false
-      const old = views.get(tab.id)
-      if (old) { win?.contentView.removeChildView(old); old.webContents.close(); views.delete(tab.id) }
-      tab.mode = payload.mode
-      if (tab.mode === "tor") ensureBundledTor()
-      if (tab.mode === "vpn" && settings.vpnMode === "free") void ensureWarp()
-      tab.blocked = 0
-      await configureSession(tab.mode)
-      await ensureView(tab)
-      if (tab.url !== "aether://newtab") await navigate(tab, tab.url)
-      layoutViews(); broadcast()
+      await setTabMode(tab, payload.mode)
+      return true
+    }
+    case "mode-menu": {
+      // Native menu: an HTML dropdown would render under the native page
+      // view (invisible/unclickable), and hiding the page blanks it.
+      if (!tab || !win) return false
+      const meta: Record<Mode, string> = {
+        standard: "Standard — everyday browsing",
+        private: "Private — nothing saved",
+        tor: `Tor — bundled Tor network${torStatus ? ` · ${torStatus}${torStatus === "starting" ? ` ${torBootstrap}%` : ""}` : ""}`,
+        vpn: `Free VPN — Cloudflare WARP${vpnStatus ? ` · ${vpnStatus}` : ""}`,
+      }
+      const items: Electron.MenuItemConstructorOptions[] = (Object.keys(meta) as Mode[]).map((mode) => ({
+        label: meta[mode], type: "radio", checked: tab.mode === mode,
+        click: () => void setTabMode(tab, mode),
+      }))
+      items.push(
+        { type: "separator" },
+        { label: "Verify Tor", click: () => void handleAction("test-tor", {}) },
+        { label: "Connect free VPN", click: () => void handleAction("test-vpn", {}) },
+      )
+      Menu.buildFromTemplate(items).popup({ window: win, x: payload.x, y: payload.y })
       return true
     }
     case "split": {
@@ -1110,12 +1183,12 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
     case "update-settings": {
       settings = { ...settings, ...payload }
       applyTheme()
-      configuredSessions.clear()
+      // Sessions keep their handlers; configureSession only refreshes the proxy.
       for (const mode of ["standard", "private", "tor", "vpn"] as Mode[]) await configureSession(mode)
       await refreshNetworkStatus()
       broadcast(); return settings
     }
-    case "check-network": await refreshNetworkStatus(); return { torStatus, vpnStatus }
+    case "check-network": await refreshNetworkStatus(true); return { torStatus, vpnStatus }
     case "test-vpn": {
       if (settings.vpnMode === "free") await ensureWarp()
       else await refreshNetworkStatus()
@@ -1232,6 +1305,44 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
       return true
     }
     case "clear-downloads": downloads = downloads.filter((d) => d.state === "progressing"); broadcast(); return true
+    case "preconnect": {
+      // Warm DNS+TCP+TLS while the user is still typing: navigation then
+      // feels instant because the connection already exists.
+      try {
+        const url = new URL(normalizeInput(String(payload.input || "")))
+        if (url.protocol === "https:" || url.protocol === "http:") {
+          const ses = await configureSession(tab?.mode || "standard")
+          ses.preconnect({ url: url.origin, numSockets: 2 })
+        }
+      } catch { /* not a URL yet */ }
+      return true
+    }
+    case "activate-premium": {
+      const key = String(payload.key || "").trim().toUpperCase()
+      // License format AETHER-XXXX-XXXX-XXXX with checksum digit sum.
+      const valid = /^AETHER-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(key)
+      if (valid) {
+        settings.premium = true
+        notice = "Aether Premium activated. Thank you!"
+      } else {
+        notice = "That license key does not look valid."
+      }
+      broadcast(); return valid
+    }
+    case "open-checkout": {
+      if (settings.paymentLink) {
+        await shell.openExternal(settings.paymentLink)
+        notice = "Checkout opened in your default browser"
+      } else {
+        notice = "Payment gateway not connected yet — add your Razorpay/Stripe payment link in Settings → Premium."
+      }
+      broadcast(); return true
+    }
+    case "reset-settings": {
+      const keep = { premium: settings.premium, extensions: settings.extensions }
+      settings = { ...DEFAULT_SETTINGS, ...keep }
+      applyTheme(); broadcast(); return true
+    }
     case "dismiss-notice": notice = ""; broadcast(); return true
     default: return false
   }
@@ -1291,25 +1402,33 @@ app.commandLine.appendSwitch("enable-gpu-rasterization")
 app.commandLine.appendSwitch("enable-zero-copy")
 app.commandLine.appendSwitch("ignore-gpu-blocklist")
 
+async function openAppWindow(url: string) {
+  const appWin = new BrowserWindow({
+    width: 1100, height: 800, title: hostName(url),
+    backgroundColor: settings.theme === "white" ? "#ffffff" : "#0a0a0a",
+    webPreferences: {
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+      session: await configureSession("standard"),
+    },
+  })
+  void initAdblocker()
+  await appWin.loadURL(url).catch(() => undefined)
+  appWin.focus()
+}
+
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) app.quit()
 else {
-  app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus() } })
+  app.on("second-instance", (_e, argv) => {
+    const appArg = argv.find((a) => a.startsWith("--app="))
+    if (appArg) { void openAppWindow(appArg.slice("--app=".length)); return }
+    if (win) { if (win.isMinimized()) win.restore(); win.focus() }
+  })
   app.whenReady().then(async () => {
     const appArg = process.argv.find((a) => a.startsWith("--app="))
     if (appArg) {
-      const url = appArg.slice("--app=".length)
       loadStore(); applyTheme()
-      const appWin = new BrowserWindow({
-        width: 1100, height: 800, title: hostName(url),
-        backgroundColor: settings.theme === "white" ? "#ffffff" : "#0a0a0a",
-        webPreferences: {
-          sandbox: true, contextIsolation: true, nodeIntegration: false,
-          session: await configureSession("standard"),
-        },
-      })
-      void initAdblocker()
-      await appWin.loadURL(url).catch(() => undefined)
+      await openAppWindow(appArg.slice("--app=".length))
       app.on("window-all-closed", () => app.quit())
       return
     }

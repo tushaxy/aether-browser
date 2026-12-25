@@ -20,6 +20,10 @@ export interface Settings {
   httpsUpgrade: boolean; blockThirdPartyCookies: boolean; memorySaver: boolean
   torHost: string; torPort: number
   vpnType: "socks5" | "http" | "https"; vpnHost: string; vpnPort: number; vpnMode: "free" | "custom"; uiVersion: number; extensions: string[]
+  fontSize: number; hardwareAcceleration: boolean; batterySaver: boolean
+  doNotTrack: boolean; askDownloadLocation: boolean
+  language: string; startupBehavior: "restore" | "newtab" | "homepage"
+  premium: boolean; paymentLink: string
   restoreSession: boolean
 }
 export interface BrowserState {

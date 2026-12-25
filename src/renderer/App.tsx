@@ -5,12 +5,12 @@ import {
   Clock3, Columns2, Command, Download, EyeOff, FileText, Globe2, History,
   Home, Lock, Minus, MoonStar, NotebookPen, Pin, Plus, Printer, RotateCw,
   Search, Settings, Shield, ShieldCheck, Sparkles, Square, Star, Trash2,
-  Sun, Moon, Volume2, VolumeX, X, Zap,
+  Sun, Moon, Volume2, VolumeX, X, Zap, Crown, CreditCard, Gauge, BatteryCharging,
 } from "lucide-react"
 import type { BrowserState, Mode, TabState } from "./types"
 
 const invoke = (action: string, payload?: unknown) => window.aether.invoke(action, payload)
-type Panel = "none" | "history" | "bookmarks" | "downloads" | "settings" | "shield" | "notes" | "ai"
+type Panel = "none" | "history" | "bookmarks" | "downloads" | "settings" | "shield" | "notes" | "ai" | "premium"
 
 const MODE_META: Record<Mode, { label: string; hint: string; icon: any }> = {
   standard: { label: "Standard", hint: "Fast, shielded browsing", icon: Globe2 },
@@ -47,7 +47,6 @@ export default function App() {
   const [paletteQuery, setPaletteQuery] = useState("")
   const [findOpen, setFindOpen] = useState(false)
   const [findText, setFindText] = useState("")
-  const [modeMenu, setModeMenu] = useState(false)
   const [notes, setNotes] = useState(() => localStorage.getItem("aether-notes") || "")
   const [newWorkspace, setNewWorkspace] = useState("")
   const [clock, setClock] = useState(new Date())
@@ -82,20 +81,6 @@ export default function App() {
 
   useEffect(() => { localStorage.setItem("aether-notes", notes) }, [notes])
 
-  useEffect(() => {
-    if (!state) return
-    const top = state.settings.verticalTabs
-      ? 54 + (state.settings.bookmarksBar ? 34 : 0)
-      : 46 + 54 + (state.settings.bookmarksBar ? 34 : 0)
-    invoke("set-layout", {
-      top,
-      left: state.settings.verticalTabs ? (window.innerWidth <= 980 ? 204 : 248) : 0,
-      right: panel === "ai" ? 400 : panel !== "none" ? 372 : 0,
-      bottom: findOpen ? 48 : 0,
-      overlay: palette || !!state.reader,
-    })
-  }, [state?.settings.verticalTabs, state?.settings.bookmarksBar, panel, findOpen, palette, state?.reader])
-
   const suggestions = useMemo(() => {
     if (!state || !omniboxFocused || omnibox.length < 2) return []
     const q = omnibox.toLowerCase()
@@ -110,6 +95,24 @@ export default function App() {
       return i.title.toLowerCase().includes(q) || i.url.toLowerCase().includes(q)
     }).slice(0, 6)
   }, [state, omnibox, omniboxFocused])
+
+  // The page is a native view composited above this HTML, so anything that
+  // drops below the toolbar (omnibox suggestions) or sits at the bottom
+  // (toast) would be hidden under the website. Push the page view down/up
+  // by that much instead of hiding it: page stays visible, UI stays clickable.
+  useEffect(() => {
+    if (!state) return
+    const baseTop = state.settings.verticalTabs
+      ? 54 + (state.settings.bookmarksBar ? 34 : 0)
+      : 46 + 54 + (state.settings.bookmarksBar ? 34 : 0)
+    invoke("set-layout", {
+      top: baseTop + (suggestions.length ? suggestions.length * 54 + 12 : 0),
+      left: state.settings.verticalTabs ? (window.innerWidth <= 980 ? 204 : 248) : 0,
+      right: panel === "ai" ? 400 : panel !== "none" ? 372 : 0,
+      bottom: (findOpen ? 48 : 0) + (state.notice ? 72 : 0),
+      overlay: palette || !!state.reader,
+    })
+  }, [state?.settings.verticalTabs, state?.settings.bookmarksBar, panel, findOpen, palette, state?.reader, state?.notice, suggestions.length])
 
   const toggleAi = useCallback(() => {
     setPanel((p) => {
@@ -204,8 +207,8 @@ export default function App() {
         {!state.settings.verticalTabs && (
           <div className="tab-strip drag">
             <div className="logo small">A</div>
-            {workspaceTabs.map(tabButton)}
-            <button className="icon-btn" onClick={() => invoke("new-tab")} aria-label="New tab"><Plus size={16} /></button>
+            <div className="tabs-scroll">{workspaceTabs.map(tabButton)}</div>
+            <button className="icon-btn new-tab-plus" onClick={() => invoke("new-tab")} aria-label="New tab"><Plus size={16} /></button>
             <div className="spacer" />
             <WindowControls />
           </div>
@@ -252,33 +255,11 @@ export default function App() {
 
           <div className="toolbar-actions no-drag">
             <div className="mode-wrap">
-              <button className={`mode-btn ${activeTab.mode}`} onClick={() => setModeMenu(!modeMenu)}>
+              <button className={`mode-btn ${activeTab.mode}`} title="Tab privacy mode"
+                onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); invoke("mode-menu", { x: Math.round(r.left), y: Math.round(r.bottom + 6) }) }}>
                 {(() => { const Icon = MODE_META[activeTab.mode].icon; return <Icon size={15} /> })()}
                 {MODE_META[activeTab.mode].label}<ChevronDown size={13} />
               </button>
-              <AnimatePresence>
-                {modeMenu && (
-                  <motion.div className="mode-menu" initial={{ opacity: 0, y: -6, scale: .98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -6, scale: .98 }}>
-                    {(Object.keys(MODE_META) as Mode[]).map((mode) => {
-                      const Icon = MODE_META[mode].icon
-                      const status = mode === "tor" ? state.torStatus : mode === "vpn" ? state.vpnStatus : ""
-                      return (
-                        <button key={mode} onClick={() => { setModeMenu(false); invoke("set-tab-mode", { mode }) }}>
-                          <Icon size={16} />
-                          <span><strong>{MODE_META[mode].label}</strong><small>{MODE_META[mode].hint}{status ? ` · ${status}` : ""}</small></span>
-                          {activeTab.mode === mode && <Check size={15} />}
-                        </button>
-                      )
-                    })}
-                    <button onClick={() => { setModeMenu(false); invoke("test-tor") }}>
-                      <Zap size={16} /><span><strong>Verify Tor</strong><small>{state.torDetail || "Check exit through Tor"}</small></span>
-                    </button>
-                    <button onClick={() => { setModeMenu(false); invoke("test-vpn") }}>
-                      <ShieldCheck size={16} /><span><strong>Connect free VPN</strong><small>{state.vpnDetail}</small></span>
-                    </button>
-                  </motion.div>
-                )}
-              </AnimatePresence>
             </div>
             <button className="icon-btn" title="Split view" onClick={() => invoke("split")}><Columns2 size={16} /></button>
             <button className="icon-btn" title="Reader mode" onClick={() => invoke("reader")}><BookOpen size={16} /></button>
@@ -286,6 +267,7 @@ export default function App() {
             <button className="icon-btn" title="History" onClick={() => setPanel(panel === "history" ? "none" : "history")}><History size={16} /></button>
             <button className="icon-btn" title={state.settings.theme === "black" ? "White palette" : "Black palette"} onClick={() => invoke("update-settings", { theme: state.settings.theme === "black" ? "white" : "black", accent: state.settings.theme === "black" ? "#111111" : "#ffffff" })}>{state.settings.theme === "black" ? <Sun size={16} /> : <Moon size={16} />}</button>
             <button className={`icon-btn ${panel === "ai" ? "active" : ""}`} title="Muse AI" onClick={toggleAi}><Sparkles size={16} /></button>
+            <button className={`icon-btn ${state.settings.premium ? "premium-on" : ""}`} title="Aether Premium" onClick={() => setPanel(panel === "premium" ? "none" : "premium")}><Crown size={16} /></button>
             <button className="icon-btn" title="Command palette" onClick={() => setPalette(true)}><Command size={16} /></button>
             {state.settings.verticalTabs && <WindowControls />}
           </div>
@@ -315,11 +297,31 @@ export default function App() {
                 </form>
                 <div className="shortcuts">
                   {SHORTCUTS.map((s, i) => (
-                    <motion.button key={s.name} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: .05 * i }}
+                    <motion.button key={s.name} initial={{ opacity: 0, y: 14, scale: .94 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ type: "spring", bounce: .32, duration: .55, delay: .04 * i }}
+                      whileHover={{ y: -4, scale: 1.04 }} whileTap={{ scale: .96 }}
                       onClick={() => go(s.url)}>
-                      <span>{s.name[0]}</span>{s.name}
+                      <span className="fav-tile"><b>{s.name[0]}</b><img src={`https://www.google.com/s2/favicons?domain=${hostOf(s.url)}&sz=64`} alt="" onError={(e) => { (e.target as HTMLImageElement).style.display = "none" }} /></span>{s.name}
                     </motion.button>
                   ))}
+                </div>
+                <div className="start-grid">
+                  <div className="start-card">
+                    <h4><ShieldCheck size={15} /> Privacy report</h4>
+                    <strong className="big-num">{state.tabs.reduce((n, t) => n + (t.blocked || 0), 0)}</strong>
+                    <p>ads & trackers blocked this session. You never saw them.</p>
+                  </div>
+                  <div className="start-card">
+                    <h4><Gauge size={15} /> Performance</h4>
+                    <strong className="big-num">{state.tabs.filter((t) => t.hibernated).length}/{state.tabs.length}</strong>
+                    <p>tabs hibernated to save memory & battery. Preconnect warms sites while you type.</p>
+                  </div>
+                  <div className="start-card">
+                    <h4><Clock3 size={15} /> Continue</h4>
+                    {state.history.slice(0, 3).map((h) => (
+                      <button key={h.id} className="continue-row" onClick={() => go(h.url)}>{h.favicon && <img src={h.favicon} alt="" />}<span>{h.title}</span></button>
+                    ))}
+                    {!state.history.length && <p>Your recent pages will appear here.</p>}
+                  </div>
                 </div>
                 <div className="mode-cards">
                   {(Object.keys(MODE_META) as Mode[]).map((mode) => {
@@ -470,6 +472,7 @@ export default function App() {
                 <p className="empty">Buttons copy the page + question — paste into Muse with Ctrl+V.</p>
               </div>
             )}
+            {panel === "premium" && <PremiumPanel state={state} />}
             {panel === "settings" && <SettingsPanel state={state} />}
           </motion.aside>
         )}
@@ -612,6 +615,80 @@ function SettingsPanel({ state }: { state: BrowserState }) {
           <option value="comfortable">Comfortable</option><option value="compact">Compact</option>
         </select>
       </label>
+
+      <h3>On startup</h3>
+      <label className="field">Startup behaviour
+        <select value={s.startupBehavior} onChange={(e) => update({ startupBehavior: e.target.value as any })}>
+          <option value="restore">Continue where you left off</option>
+          <option value="newtab">Open the start page</option>
+          <option value="homepage">Open a specific page</option>
+        </select>
+      </label>
+      <label className="field">Homepage<input value={s.homepage} onChange={(e) => update({ homepage: e.target.value })} /></label>
+
+      <h3>Privacy & security</h3>
+      <Toggle label="Block third-party cookies" value={s.blockThirdPartyCookies} onChange={(v) => update({ blockThirdPartyCookies: v })} />
+      <Toggle label="Send a Do Not Track request" value={s.doNotTrack} onChange={(v) => update({ doNotTrack: v })} />
+      <p className="hint">Site permissions (camera, microphone, location, notifications) are denied by default in Aether — safer than Chrome's ask-first model.</p>
+
+      <h3>Downloads</h3>
+      <Toggle label="Ask where to save each file" value={s.askDownloadLocation} onChange={(v) => update({ askDownloadLocation: v })} />
+
+      <h3>Languages</h3>
+      <label className="field">Browser language
+        <select value={s.language} onChange={(e) => update({ language: e.target.value })}>
+          <option value="en-IN">English (India)</option><option value="en-US">English (US)</option>
+          <option value="hi-IN">हिन्दी</option><option value="en-GB">English (UK)</option>
+        </select>
+      </label>
+
+      <h3>Accessibility</h3>
+      <label className="field">Font size: {s.fontSize}px
+        <input type="range" min={12} max={24} value={s.fontSize} onChange={(e) => update({ fontSize: Number(e.target.value) })} />
+      </label>
+
+      <h3>System & performance</h3>
+      <Toggle label="Hardware acceleration (GPU)" value={s.hardwareAcceleration} onChange={(v) => update({ hardwareAcceleration: v })} />
+      <Toggle label="Battery saver (throttle background tabs)" value={s.batterySaver} onChange={(v) => update({ batterySaver: v })} />
+
+      <h3>Premium</h3>
+      <label className="field">Payment link (Razorpay / Stripe)<input value={s.paymentLink} placeholder="https://rzp.io/l/…" onChange={(e) => update({ paymentLink: e.target.value })} /></label>
+
+      <h3>Reset</h3>
+      <button className="danger-btn" onClick={() => invoke("reset-settings")}><Trash2 size={14} /> Reset settings to defaults</button>
+      <p className="hint">Aether 6.0 · Chromium engine · Shields, Tor, free VPN and Muse AI built in.</p>
+    </div>
+  )
+}
+
+function PremiumPanel({ state }: { state: BrowserState }) {
+  const [key, setKey] = useState("")
+  const premium = state.settings.premium
+  return (
+    <div className="panel-body premium-panel">
+      <div className="premium-hero">
+        <Crown size={30} />
+        <h3>Aether Premium</h3>
+        <p>{premium ? "Premium is active on this device. Thank you for supporting Aether." : "The finest browser, unlocked. Ad-free, Tor and free VPN stay free forever — Premium adds power features."}</p>
+      </div>
+      <div className="plan-card">
+        <span>Free</span><strong>₹0</strong>
+        <ul><li>Ad-free Shields</li><li>Bundled Tor</li><li>Free WARP VPN</li><li>Muse AI sidebar</li></ul>
+      </div>
+      <div className="plan-card featured">
+        <span>Premium</span><strong>₹149<small>/month</small></strong>
+        <ul><li>Everything in Free</li><li>Per-site auto privacy modes</li><li>Price-drop & page-change watcher</li><li>Acting Muse AI on pages</li><li>Priority updates</li></ul>
+        {!premium && <button className="primary-btn" onClick={() => invoke("open-checkout")}><CreditCard size={15} /> Pay with UPI / card</button>}
+      </div>
+      {!premium && (
+        <>
+          <label className="field">Already paid? Enter license key
+            <input value={key} placeholder="AETHER-XXXX-XXXX-XXXX" onChange={(e) => setKey(e.target.value)} />
+          </label>
+          <button className="primary-btn" onClick={() => invoke("activate-premium", { key })}>Activate Premium</button>
+          <p className="hint">Payments run through Razorpay/Stripe (UPI, cards, netbanking). Connect your payment link in Settings → Premium to start accepting money.</p>
+        </>
+      )}
     </div>
   )
 }
