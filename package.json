@@ -2,7 +2,7 @@
   "name": "aether-browser",
   "version": "6.1.0",
   "private": true,
-  "description": "Aether \u2014 free ad-free privacy browser with bundled Tor, free WARP VPN, Brave-style Shields and Muse AI sidebar.",
+  "description": "Aether — free ad-free privacy browser with bundled Tor, free WARP VPN, Brave-style Shields and Muse AI sidebar.",
   "main": "dist/main/main.js",
   "scripts": {
     "dev": "concurrently -k \"vite --port 5173\" \"wait-on http://localhost:5173 && cross-env AETHER_DEV=1 electron .\"",
@@ -10,6 +10,7 @@
     "build:main": "tsc -p tsconfig.main.json",
     "build": "npm run build:renderer && npm run build:main",
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
+    "test": "vitest run",
     "start": "electron .",
     "dist:win": "npm run build && electron-builder --win nsis",
     "dist:linux": "npm run build && electron-builder --linux AppImage",
@@ -19,6 +20,7 @@
     "@ghostery/adblocker-electron": "^2.20.3"
   },
   "devDependencies": {
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^22.10.2",
     "@types/react": "^19.0.2",
     "@types/react-dom": "^19.0.2",
@@ -27,13 +29,15 @@
     "cross-env": "^7.0.3",
     "electron": "^35.0.0",
     "electron-builder": "^25.1.8",
-    "typescript": "^5.7.2",
-    "vite": "^6.0.5",
-    "wait-on": "^8.0.1",
+    "jsdom": "^31.3.0",
+    "lucide-react": "^0.469.0",
+    "motion": "^11.15.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "lucide-react": "^0.469.0",
-    "motion": "^11.15.0"
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^5.1.2",
+    "wait-on": "^8.0.1"
   },
   "build": {
     "appId": "com.tushar.aether",

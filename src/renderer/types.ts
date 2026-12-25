@@ -4,7 +4,7 @@ export interface TabState {
   id: string; url: string; title: string; favicon: string; loading: boolean
   canBack: boolean; canForward: boolean; pinned: boolean; muted: boolean
   audible: boolean; mode: Mode; workspaceId: string; hibernated: boolean
-  blocked: number; zoom: number; createdAt: number; lastActiveAt: number
+  blocked: number; zoom: number; error?: string; createdAt: number; lastActiveAt: number
 }
 export interface Workspace { id: string; name: string; color: string }
 export interface Bookmark { id: string; title: string; url: string; favicon: string; createdAt: number }

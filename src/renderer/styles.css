@@ -122,7 +122,9 @@ kbd {
 .tab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-close { opacity: 0; }
 .tab:hover .tab-close, .tab.active .tab-close { opacity: 1; }
-.mode-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+.tab.dragging { opacity: .52; }
+.mode-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: 0 0 auto; }
+.mode-dot.error { background: #ef4444; }
 .mode-dot.tor { background: #8b7cf6; } .mode-dot.vpn { background: #2fbf71; } .mode-dot.private { background: #e879a6; }
 .dim { color: var(--faint); }
 .spinner {
@@ -134,18 +136,21 @@ kbd {
 
 /* ---------- Toolbar ---------- */
 .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; z-index: 2; background: var(--bg); }
+.top-chrome { flex: 0 0 auto; display: flex; flex-direction: column; background: var(--chrome); position: relative; z-index: 4; }
 .tab-strip {
-  height: 46px; display: flex; align-items: center; gap: 4px; padding: 6px 10px;
-  background: var(--chrome); border-bottom: 1px solid var(--line); overflow: hidden;
+  min-height: 48px; height: auto; display: flex; align-items: center; gap: 6px; padding: 8px 12px 4px;
+  background: var(--chrome); border-bottom: 1px solid var(--line); overflow: visible;
 }
 .tabs-scroll { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .tabs-scroll::-webkit-scrollbar { display: none; }
-.tab-strip .tab { min-width: 110px; max-width: 220px; min-height: 32px; flex-shrink: 1; }
-.new-tab-plus, .tab-strip .window-controls { flex: none; }
+.tab-strip .tab { height: 34px; min-height: 34px; min-width: 110px; max-width: 220px; flex-shrink: 1; border-radius: 10px; border: 1px solid transparent; }
+.new-tab-plus, .tab-strip .window-controls { flex: none; margin-bottom: 0; }
+.tab-strip .logo.small { margin-bottom: 0; }
+.tab-strip .icon-btn { margin-bottom: 0; }
 .tab-strip .tab.pinned { min-width: 38px; }
-.spacer { flex: 1; }
+.spacer { flex: 1; min-width: 24px; height: 34px; }
 .toolbar {
-  height: 54px; display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  min-height: 52px; height: auto; display: flex; align-items: center; gap: 8px; padding: 6px 14px 10px;
   background: var(--chrome); border-bottom: 1px solid var(--line); position: relative;
 }
 .nav-btns, .toolbar-actions { display: flex; align-items: center; gap: 2px; }
@@ -455,15 +460,15 @@ kbd {
 .ai-head { padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .ai-head p { margin: 0 0 10px; color: var(--muted); line-height: 1.5; }
 .icon-btn.active { background: var(--inverse); color: var(--inverse-text); }
-.tab-strip { height: 46px; padding: 6px 8px 0; gap: 4px; align-items: flex-end; background: var(--chrome-2); }
-.tab-strip .tab { height: 38px; min-height: 38px; border-radius: 10px 10px 0 0; border: 1px solid transparent; border-bottom: 0; }
-.tab-strip .tab.active { background: var(--chrome); border-color: var(--line); }
-.tab-strip .logo.small { margin-bottom: 7px; }
-.tab-strip .icon-btn { margin-bottom: 4px; }
-.tab-strip .window-controls { margin-bottom: 4px; }
+.tab-strip { gap: 6px; padding: 8px 12px 4px; align-items: center; background: var(--chrome); }
+.tab-strip .tab { height: 34px; min-height: 34px; border-radius: 10px; border: 1px solid transparent; }
+.tab-strip .tab.active { background: var(--surface); border-color: var(--line); }
+.tab-strip .logo.small { margin-bottom: 0; }
+.tab-strip .icon-btn { margin-bottom: 0; }
+.tab-strip .window-controls { margin-bottom: 0; }
 
 /* v5 fixes: interactive chrome must never be a drag region */
-.tab-strip button, .tab-strip .tab, .toolbar button, .toolbar input,
+.tab-strip .tabs-scroll, .tab-strip button, .tab-strip .tab, .toolbar button, .toolbar input,
 .sidebar button, .sidebar input, .sidebar .tab { -webkit-app-region: no-drag; }
 
 /* Downloads panel */

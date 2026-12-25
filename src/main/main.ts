@@ -20,29 +20,25 @@ import * as path from "path"
 import { randomUUID, generateKeyPairSync } from "crypto"
 import { ElectronBlocker, Request as AdblockRequest } from "@ghostery/adblocker-electron"
 import { spawn, type ChildProcess } from "child_process"
-
-type Mode = "standard" | "private" | "tor" | "vpn"
-type SearchEngine = "duckduckgo" | "google" | "brave" | "bing"
-
-interface TabState {
-  id: string
-  url: string
-  title: string
-  favicon: string
-  loading: boolean
-  canBack: boolean
-  canForward: boolean
-  pinned: boolean
-  muted: boolean
-  audible: boolean
-  mode: Mode
-  workspaceId: string
-  hibernated: boolean
-  blocked: number
-  zoom: number
-  createdAt: number
-  lastActiveAt: number
-}
+import {
+  isAllowedExternalProtocol,
+  isAllowedNavigationUrl,
+  isValidIpcAction,
+  normalizeInput as normalizeInputUrl,
+  resolveUniqueDownloadPath,
+  type Mode,
+  type SearchEngine,
+} from "./security"
+import {
+  closeOtherTabsInList,
+  closeTabInList,
+  closeTabsToRightInList,
+  createTabInList,
+  cycleTabId,
+  makeTab,
+  reorderTabInList,
+  type TabState,
+} from "./tabs"
 
 interface Workspace { id: string; name: string; color: string }
 interface Bookmark { id: string; title: string; url: string; favicon: string; createdAt: number }
@@ -163,7 +159,7 @@ let aiOpen = false
 let aiView: WebContentsView | null = null
 let notice = ""
 let reader: { title: string; text: string; url: string } | null = null
-let layout = { top: 104, left: 244, right: 0, bottom: 0, overlay: false }
+let layout = { top: 108, left: 0, right: 0, bottom: 0, aiTop: 220, overlay: false }
 
 const views = new Map<string, WebContentsView>()
 const configuredSessions = new Set<string>()
@@ -238,12 +234,43 @@ function broadcast() {
   }, 30)
 }
 
-function makeTab(url: string, mode: Mode, workspaceId: string): TabState {
-  return {
-    id: randomUUID(), url, title: url === "aether://newtab" ? "New Tab" : url,
-    favicon: "", loading: false, canBack: false, canForward: false,
-    pinned: false, muted: false, audible: false, mode, workspaceId,
-    hibernated: false, blocked: 0, zoom: 1, createdAt: Date.now(), lastActiveAt: Date.now(),
+async function createTab(input = "aether://newtab", mode: Mode = "standard", workspaceId = activeWorkspaceId, activate = true) {
+  const url = normalizeInput(input)
+  const safeUrl = isAllowedNavigationUrl(url) ? url : "aether://newtab"
+  const tab = makeTab(safeUrl, mode, workspaceId)
+  tabs = createTabInList(tabs, tab)
+  if (activate) await activateTab(tab.id)
+  else { broadcast() }
+  return tab
+}
+
+function destroyTabViews(ids: string[]) {
+  for (const id of ids) {
+    const view = views.get(id)
+    if (view) {
+      win?.contentView.removeChildView(view)
+      if (!view.webContents.isDestroyed()) view.webContents.close()
+      views.delete(id)
+    }
+    if (splitTabId === id) splitTabId = null
+  }
+}
+
+function closeTab(id: string) {
+  const prevLen = tabs.length
+  const prevActive = activeTabId
+  const result = closeTabInList(tabs, id, activeTabId, activeWorkspaceId)
+  if (result.tabs.length === prevLen && result.tabs.every((t) => t.id !== id ? true : false)) {
+    // Only replace when last tab was closed; otherwise missing id is no-op.
+  }
+  if (!tabs.some((t) => t.id === id)) return
+  tabs = result.tabs
+  if (result.closed) closedTabs.unshift(result.closed)
+  destroyTabViews([id])
+  if (prevActive === id || result.nextActiveId !== prevActive) {
+    void activateTab(result.nextActiveId)
+  } else {
+    layoutViews(); broadcast()
   }
 }
 
@@ -331,8 +358,8 @@ async function configureSession(mode: Mode): Promise<Session> {
 
   ses.on("will-download", (_event, item, webContents) => {
     const id = randomUUID()
-    const filename = item.getFilename()
-    const savePath = path.join(app.getPath("downloads"), filename)
+    const savePath = resolveUniqueDownloadPath(app.getPath("downloads"), item.getFilename())
+    const filename = path.basename(savePath)
     item.setSavePath(savePath)
     downloadItems.set(id, item)
     const entry: DownloadState = {
@@ -463,14 +490,7 @@ function isAdUrl(url: string, sourceUrl: string): boolean {
 function hostName(url: string) { try { return new URL(url).hostname } catch { return url } }
 
 function normalizeInput(input: string): string {
-  const value = input.trim()
-  if (!value) return "aether://newtab"
-  if (value === "aether://newtab" || value.startsWith("about:")) return value
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return value
-  if (/^[^\s]+\.[^\s]{2,}([/?#].*)?$/.test(value) || value.endsWith(".onion") || value.startsWith("localhost")) {
-    return (value.includes(".onion") ? "http://" : "https://") + value
-  }
-  return SEARCH_URLS[settings.searchEngine] + encodeURIComponent(value)
+  return normalizeInputUrl(input, settings.searchEngine)
 }
 
 function syncTabFromWebContents(tab: TabState, wc: WebContents) {
@@ -506,11 +526,12 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
   const update = () => { syncTabFromWebContents(tab, wc); broadcast() }
   wc.on("page-title-updated", update)
   wc.on("page-favicon-updated", (_e, favicons) => { tab.favicon = favicons[0] || ""; broadcast() })
-  wc.on("did-start-loading", update)
+  wc.on("did-start-loading", () => { tab.error = undefined; update() })
   wc.on("did-stop-loading", update)
   wc.on("did-navigate", (_e, url) => {
+    tab.error = undefined
     update()
-    if (tab.mode !== "private" && /^https?:/.test(url)) {
+    if (tab.mode !== "private" && tab.mode !== "tor" && /^https?:/.test(url)) {
       history = [{ id: randomUUID(), title: tab.title, url, favicon: tab.favicon, visitedAt: Date.now() },
         ...history.filter((h) => h.url !== url)].slice(0, 2000)
       broadcast()
@@ -523,6 +544,8 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
   wc.on("media-paused", update)
   wc.on("did-fail-load", (_e, code, description, validatedURL, isMainFrame) => {
     if (isMainFrame && code !== -3) {
+      tab.loading = false
+      tab.error = description || `Load error (${code})`
       notice = tab.mode === "tor"
         ? bundledTorPath()
           ? `Tor could not load this page (${description}). Tor is ${torStatus}${torStatus === "starting" ? ` (${torBootstrap}%)` : ""} — the tab reloads itself once Tor is ready.`
@@ -534,14 +557,16 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
   })
   wc.on("render-process-gone", (_e, details) => {
     notice = `Tab crashed (${details.reason}). Reload to recover.`
+    tab.error = `Tab crashed (${details.reason})`
+    tab.loading = false
     tab.hibernated = true
     views.delete(tab.id)
     layoutViews()
     broadcast()
   })
   wc.setWindowOpenHandler(({ url, disposition, features }) => {
-    if (/^(mailto|tel|sms):/.test(url)) { void shell.openExternal(url); return { action: "deny" } }
-    if (!/^https?:/.test(url)) return { action: "deny" }
+    if (isAllowedExternalProtocol(url)) { void shell.openExternal(url); return { action: "deny" } }
+    if (!isAllowedNavigationUrl(url) || url === "aether://newtab") return { action: "deny" }
     // Brave-style popup blocking: ad popups/popunders never open.
     const popupLike = disposition === "new-window" || /width=|height=/.test(features || "")
     if (settings.shield && isAdUrl(url, wc.getURL())) {
@@ -557,7 +582,12 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
     return { action: "deny" }
   })
   wc.on("will-navigate", (event, url) => {
-    if (/^(mailto|tel|sms):/.test(url)) { event.preventDefault(); void shell.openExternal(url) }
+    if (isAllowedExternalProtocol(url)) { event.preventDefault(); void shell.openExternal(url); return }
+    if (!isAllowedNavigationUrl(url)) {
+      event.preventDefault()
+      notice = "Blocked navigation to unsafe URL scheme"
+      broadcast()
+    }
   })
   wc.on("context-menu", (_e, params) => {
     const items: Electron.MenuItemConstructorOptions[] = []
@@ -616,7 +646,8 @@ function layoutViews() {
   if (aiView && win) {
     if (aiOpen && !layout.overlay) {
       if (!win.contentView.children.includes(aiView)) win.contentView.addChildView(aiView)
-      aiView.setBounds({ x: width - layout.right, y: layout.top + 128, width: layout.right, height: Math.max(0, height - layout.top - 128 - layout.bottom) })
+      const aiTop = Math.max(0, Math.min(height - 120, layout.aiTop || 220))
+      aiView.setBounds({ x: width - layout.right, y: aiTop, width: layout.right, height: Math.max(0, height - aiTop) })
     } else if (win.contentView.children.includes(aiView)) {
       win.contentView.removeChildView(aiView)
     }
@@ -647,40 +678,6 @@ async function activateTab(id: string) {
   maybeHibernate()
 }
 
-async function createTab(input = "aether://newtab", mode: Mode = "standard", workspaceId = activeWorkspaceId, activate = true) {
-  const tab = makeTab(normalizeInput(input), mode, workspaceId)
-  tabs.push(tab)
-  if (activate) await activateTab(tab.id)
-  else { broadcast() }
-  return tab
-}
-
-function closeTab(id: string) {
-  const index = tabs.findIndex((t) => t.id === id)
-  if (index < 0) return
-  const [tab] = tabs.splice(index, 1)
-  if (tab.mode !== "private") closedTabs.unshift(tab)
-  const view = views.get(id)
-  if (view) {
-    win?.contentView.removeChildView(view)
-    if (!view.webContents.isDestroyed()) view.webContents.close()
-    views.delete(id)
-  }
-  if (splitTabId === id) splitTabId = null
-  if (!tabs.length) {
-    const fresh = makeTab("aether://newtab", "standard", activeWorkspaceId)
-    tabs = [fresh]
-    void activateTab(fresh.id)
-    return
-  }
-  if (activeTabId === id) {
-    const next = tabs[Math.min(index, tabs.length - 1)]
-    void activateTab(next.id)
-  } else {
-    layoutViews(); broadcast()
-  }
-}
-
 function maybeHibernate() {
   if (!settings.memorySaver) return
   const inactive = tabs.filter((t) => t.id !== activeTabId && t.id !== splitTabId && !t.pinned && !t.hibernated && views.has(t.id))
@@ -707,7 +704,13 @@ function hibernateTab(id: string) {
 
 async function navigate(tab: TabState, input: string) {
   const url = normalizeInput(input)
+  if (!isAllowedNavigationUrl(url)) {
+    notice = "Blocked unsafe navigation URL"
+    broadcast()
+    return
+  }
   tab.url = url
+  tab.error = undefined
   tab.blocked = 0
   const view = await ensureView(tab)
   if (url === "aether://newtab") {
@@ -1044,10 +1047,10 @@ function handleShortcut(input: Electron.Input): boolean {
   if (mod && key === "0") { void zoomActive(0, true); return true }
   if (input.alt && key === "arrowleft") { views.get(activeTabId)?.webContents.navigationHistory.goBack(); return true }
   if (input.alt && key === "arrowright") { views.get(activeTabId)?.webContents.navigationHistory.goForward(); return true }
+  if (key === "f11") { win?.setFullScreen(!win.isFullScreen()); return true }
   if (mod && key === "tab") {
-    const idx = tabs.findIndex((t) => t.id === activeTabId)
-    const next = tabs[(idx + (input.shift ? -1 : 1) + tabs.length) % tabs.length]
-    if (next) void activateTab(next.id)
+    const nextId = cycleTabId(tabs, activeTabId, activeWorkspaceId, input.shift ? -1 : 1)
+    if (nextId) void activateTab(nextId)
     return true
   }
   return false
@@ -1084,6 +1087,55 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
     case "new-tab": if (payload.mode === "tor") ensureBundledTor(); if (payload.mode === "vpn" && settings.vpnMode === "free") void ensureWarp(); return createTab(payload.url || "aether://newtab", payload.mode || "standard", payload.workspaceId || activeWorkspaceId, payload.activate !== false)
     case "activate-tab": await activateTab(payload.tabId); return true
     case "close-tab": closeTab(payload.tabId); return true
+    case "reorder-tab": {
+      tabs = reorderTabInList(tabs, payload.fromId, payload.toId)
+      broadcast(); return true
+    }
+    case "close-other-tabs": {
+      const targetId = payload.tabId || activeTabId
+      const target = tabs.find((t) => t.id === targetId)
+      if (!target) return false
+      const res = closeOtherTabsInList(tabs, targetId, target.workspaceId)
+      const removedIds = tabs.filter((t) => !res.tabs.some((k) => k.id === t.id)).map((t) => t.id)
+      tabs = res.tabs
+      closedTabs.unshift(...res.closed)
+      destroyTabViews(removedIds)
+      if (!tabs.some((t) => t.id === activeTabId)) await activateTab(targetId)
+      else { layoutViews(); broadcast() }
+      return true
+    }
+    case "close-tabs-right": {
+      const targetId = payload.tabId || activeTabId
+      const target = tabs.find((t) => t.id === targetId)
+      if (!target) return false
+      const res = closeTabsToRightInList(tabs, targetId, target.workspaceId)
+      const removedIds = tabs.filter((t) => !res.tabs.some((k) => k.id === t.id)).map((t) => t.id)
+      tabs = res.tabs
+      closedTabs.unshift(...res.closed)
+      destroyTabViews(removedIds)
+      if (!tabs.some((t) => t.id === activeTabId)) await activateTab(targetId)
+      else { layoutViews(); broadcast() }
+      return true
+    }
+    case "tab-context-menu": {
+      const target = tabs.find((t) => t.id === payload.tabId)
+      if (!target || !win) return false
+      const targetView = views.get(target.id)
+      const menuItems: Electron.MenuItemConstructorOptions[] = [
+        { label: "New Tab to the Right", click: () => { void createTab("aether://newtab", target.mode, target.workspaceId, true) } },
+        { label: "Duplicate Tab", click: () => { void createTab(target.url, target.mode, target.workspaceId, true) } },
+        { label: "Reload", enabled: target.url !== "aether://newtab", click: () => targetView?.webContents.reload() },
+        { type: "separator" },
+        { label: target.pinned ? "Unpin Tab" : "Pin Tab", click: () => { target.pinned = !target.pinned; broadcast() } },
+        { label: target.muted ? "Unmute Tab" : "Mute Tab", click: () => { target.muted = !target.muted; targetView?.webContents.setAudioMuted(target.muted); broadcast() } },
+        { type: "separator" },
+        { label: "Close Tab", enabled: !target.pinned, click: () => closeTab(target.id) },
+        { label: "Close Other Tabs", click: () => void handleAction("close-other-tabs", { tabId: target.id }) },
+        { label: "Close Tabs to the Right", click: () => void handleAction("close-tabs-right", { tabId: target.id }) },
+      ]
+      Menu.buildFromTemplate(menuItems).popup({ window: win, x: payload.x, y: payload.y })
+      return true
+    }
     case "reopen-closed": {
       const closed = closedTabs.shift()
       if (closed) { tabs.push(closed); await activateTab(closed.id) }
@@ -1403,6 +1455,7 @@ app.commandLine.appendSwitch("enable-zero-copy")
 app.commandLine.appendSwitch("ignore-gpu-blocklist")
 
 async function openAppWindow(url: string) {
+  if (!isAllowedNavigationUrl(url) || url === "aether://newtab") return
   const appWin = new BrowserWindow({
     width: 1100, height: 800, title: hostName(url),
     backgroundColor: settings.theme === "white" ? "#ffffff" : "#0a0a0a",
@@ -1432,7 +1485,11 @@ else {
       app.on("window-all-closed", () => app.quit())
       return
     }
-    ipcMain.handle("aether:invoke", (_e, action: string, payload: unknown) => handleAction(action, payload))
+    ipcMain.handle("aether:invoke", (event, action: string, payload: unknown) => {
+      if (event.sender !== win?.webContents) return false
+      if (!isValidIpcAction(action, payload)) return false
+      return handleAction(action, payload)
+    })
     app.on("before-quit", () => { stopBundledTor(); stopWarp() })
     app.on("certificate-error", (event, _wc, url, _error, _cert, callback) => {
       event.preventDefault()

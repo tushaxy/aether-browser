@@ -50,7 +50,15 @@ export default function App() {
   const [notes, setNotes] = useState(() => localStorage.getItem("aether-notes") || "")
   const [newWorkspace, setNewWorkspace] = useState("")
   const [clock, setClock] = useState(new Date())
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null)
   const omniboxRef = useRef<HTMLInputElement>(null)
+  const topChromeRef = useRef<HTMLDivElement>(null)
+  const sidebarRef = useRef<HTMLElement>(null)
+  const panelRef = useRef<HTMLElement>(null)
+  const findBarRef = useRef<HTMLDivElement>(null)
+  const aiHeadRef = useRef<HTMLDivElement>(null)
+  const suggestionsRef = useRef<HTMLDivElement>(null)
+  const toastRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     invoke("get-state").then(setState)
@@ -96,23 +104,56 @@ export default function App() {
     }).slice(0, 6)
   }, [state, omnibox, omniboxFocused])
 
-  // The page is a native view composited above this HTML, so anything that
-  // drops below the toolbar (omnibox suggestions) or sits at the bottom
-  // (toast) would be hidden under the website. Push the page view down/up
-  // by that much instead of hiding it: page stays visible, UI stays clickable.
+  // The page is a native view composited above this HTML, so measure chrome
+  // bounds dynamically with ResizeObserver (matching Windows DPI scaling and
+  // density changes) rather than hardcoding pixel heights.
   useEffect(() => {
     if (!state) return
-    const baseTop = state.settings.verticalTabs
-      ? 54 + (state.settings.bookmarksBar ? 34 : 0)
-      : 46 + 54 + (state.settings.bookmarksBar ? 34 : 0)
-    invoke("set-layout", {
-      top: baseTop + (suggestions.length ? suggestions.length * 54 + 12 : 0),
-      left: state.settings.verticalTabs ? (window.innerWidth <= 980 ? 204 : 248) : 0,
-      right: panel === "ai" ? 400 : panel !== "none" ? 372 : 0,
-      bottom: (findOpen ? 48 : 0) + (state.notice ? 72 : 0),
-      overlay: palette || !!state.reader,
-    })
-  }, [state?.settings.verticalTabs, state?.settings.bookmarksBar, panel, findOpen, palette, state?.reader, state?.notice, suggestions.length])
+    const pushLayout = () => {
+      const topRect = topChromeRef.current?.getBoundingClientRect()
+      const sideRect = sidebarRef.current?.getBoundingClientRect()
+      const panelRect = panelRef.current?.getBoundingClientRect()
+      const findRect = findBarRef.current?.getBoundingClientRect()
+      const aiRect = aiHeadRef.current?.getBoundingClientRect()
+      const sugRect = suggestionsRef.current?.getBoundingClientRect()
+      const toastRect = toastRef.current?.getBoundingClientRect()
+
+      const fallbackTop = (state.settings.verticalTabs ? 56 : 108) + (state.settings.bookmarksBar ? 34 : 0)
+      const measuredTop = topRect && topRect.height > 0 ? Math.ceil(topRect.bottom) : fallbackTop
+      const sugPad = sugRect && sugRect.height > 0
+        ? Math.ceil(sugRect.height + 10)
+        : (suggestions.length ? suggestions.length * 54 + 12 : 0)
+      const measuredLeft = state.settings.verticalTabs
+        ? (sideRect && sideRect.width > 0 ? Math.ceil(sideRect.width) : (window.innerWidth <= 980 ? 204 : 248))
+        : 0
+      const measuredRight = panel !== "none"
+        ? (panelRect && panelRect.width > 0 ? Math.ceil(panelRect.width) : (panel === "ai" ? 400 : 372))
+        : 0
+      const findBottom = findOpen ? (findRect && findRect.height > 0 ? Math.ceil(findRect.height) : 48) : 0
+      const toastBottom = state.notice ? (toastRect && toastRect.height > 0 ? Math.ceil(toastRect.height + 28) : 72) : 0
+      const aiTop = aiRect && aiRect.bottom > 0 ? Math.ceil(aiRect.bottom) : 220
+
+      invoke("set-layout", {
+        top: measuredTop + sugPad,
+        left: measuredLeft,
+        right: measuredRight,
+        bottom: findBottom + toastBottom,
+        aiTop,
+        overlay: palette || !!state.reader,
+      })
+    }
+
+    pushLayout()
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(pushLayout) : null
+    for (const el of [topChromeRef.current, sidebarRef.current, panelRef.current, findBarRef.current, aiHeadRef.current, suggestionsRef.current, toastRef.current]) {
+      if (el && ro) ro.observe(el)
+    }
+    window.addEventListener("resize", pushLayout)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener("resize", pushLayout)
+    }
+  }, [state?.settings.verticalTabs, state?.settings.bookmarksBar, state?.settings.density, panel, findOpen, palette, state?.reader, state?.notice, suggestions.length])
 
   const toggleAi = useCallback(() => {
     setPanel((p) => {
@@ -148,19 +189,37 @@ export default function App() {
   const tabButton = (tab: TabState) => (
     <motion.div
       layout key={tab.id}
-      className={`tab ${tab.id === state.activeTabId ? "active" : ""} ${tab.pinned ? "pinned" : ""}`}
+      draggable
+      onDragStart={(e: any) => {
+        setDraggingTabId(tab.id)
+        if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", tab.id) }
+      }}
+      onDragOver={(e: any) => { e.preventDefault() }}
+      onDrop={(e: any) => {
+        e.preventDefault()
+        const fromId = draggingTabId || e.dataTransfer?.getData("text/plain")
+        if (fromId && fromId !== tab.id) invoke("reorder-tab", { fromId, toId: tab.id })
+        setDraggingTabId(null)
+      }}
+      onDragEnd={() => setDraggingTabId(null)}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        invoke("tab-context-menu", { tabId: tab.id, x: Math.round(e.clientX), y: Math.round(e.clientY) })
+      }}
+      className={`tab ${tab.id === state.activeTabId ? "active" : ""} ${tab.pinned ? "pinned" : ""} ${draggingTabId === tab.id ? "dragging" : ""}`}
       onClick={() => invoke("activate-tab", { tabId: tab.id })}
-      onAuxClick={(e) => { if (e.button === 1) invoke("close-tab", { tabId: tab.id }) }}
-      title={`${tab.title}\n${tab.url}`}
+      onAuxClick={(e) => { if (e.button === 1 && !tab.pinned) invoke("close-tab", { tabId: tab.id }) }}
+      title={`${tab.title}\n${tab.url}${tab.error ? `\nError: ${tab.error}` : ""}`}
     >
       {tab.loading ? <span className="spinner" /> : tab.favicon
         ? <img src={tab.favicon} alt="" />
         : <Globe2 size={14} />}
       {!tab.pinned && <span className="tab-title">{tab.title}</span>}
+      {tab.error && <span className="mode-dot error" title={tab.error} />}
       {tab.mode !== "standard" && <span className={`mode-dot ${tab.mode}`} />}
       {tab.hibernated && <MoonStar size={12} className="dim" />}
       {tab.audible && (
-        <button className="icon-btn tiny" onClick={(e) => { e.stopPropagation(); invoke("mute-tab", { tabId: tab.id }) }}>
+        <button className="icon-btn tiny" aria-label={tab.muted ? "Unmute tab" : "Mute tab"} onClick={(e) => { e.stopPropagation(); invoke("mute-tab", { tabId: tab.id }) }}>
           {tab.muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
         </button>
       )}
@@ -177,7 +236,7 @@ export default function App() {
     <div className={`shell density-${state.settings.density}`} data-theme={state.settings.theme} style={{ ["--accent" as any]: state.settings.accent }}>
       
       {state.settings.verticalTabs && (
-        <aside className="sidebar">
+        <aside ref={sidebarRef} className="sidebar">
           <div className="brand drag">
             <div className="logo">A</div>
             <div><strong>Aether</strong><span>{state.torStatus === "online" ? "Tor ready" : state.torStatus === "starting" ? `Tor ${state.torBootstrap}%` : "Premium privacy"}</span></div>
@@ -204,84 +263,86 @@ export default function App() {
       )}
 
       <main className="main-col">
-        {!state.settings.verticalTabs && (
-          <div className="tab-strip drag">
-            <div className="logo small">A</div>
-            <div className="tabs-scroll">{workspaceTabs.map(tabButton)}</div>
-            <button className="icon-btn new-tab-plus" onClick={() => invoke("new-tab")} aria-label="New tab"><Plus size={16} /></button>
-            <div className="spacer" />
-            <WindowControls />
-          </div>
-        )}
-
-        <header className="toolbar drag">
-          <div className="nav-btns no-drag">
-            <button className="icon-btn" disabled={!activeTab.canBack} onClick={() => invoke("back")} aria-label="Back"><ArrowLeft size={17} /></button>
-            <button className="icon-btn" disabled={!activeTab.canForward} onClick={() => invoke("forward")} aria-label="Forward"><ArrowRight size={17} /></button>
-            <button className="icon-btn" onClick={() => invoke(activeTab.loading ? "stop" : "reload")} aria-label="Reload">
-              {activeTab.loading ? <X size={16} /> : <RotateCw size={16} />}
-            </button>
-            <button className="icon-btn" onClick={() => invoke("home")} aria-label="Home"><Home size={16} /></button>
-          </div>
-
-          <div className="omnibox-wrap no-drag">
-            <div className={`omnibox ${omniboxFocused ? "focused" : ""}`}>
-              <button className="site-icon" onClick={() => setPanel(panel === "shield" ? "none" : "shield")} title="Site privacy">
-                {activeTab.url.startsWith("https://") ? <Lock size={14} /> : activeTab.mode === "tor" ? <MoonStar size={14} /> : <Globe2 size={14} />}
-              </button>
-              <input
-                ref={omniboxRef} value={omnibox} spellCheck={false}
-                placeholder="Search or enter address — try a .onion in Tor mode"
-                onFocus={() => setOmniboxFocused(true)}
-                onBlur={() => setTimeout(() => setOmniboxFocused(false), 150)}
-                onChange={(e) => setOmnibox(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") go(omnibox); if (e.key === "Escape") omniboxRef.current?.blur() }}
-              />
-              {activeTab.blocked > 0 && <span className="blocked-pill"><Shield size={12} /> {activeTab.blocked}</span>}
-              <button className="icon-btn tiny" onClick={() => invoke("toggle-bookmark")} aria-label="Bookmark">
-                <Star size={15} fill={bookmarked ? "currentColor" : "none"} />
-              </button>
+        <div ref={topChromeRef} className="top-chrome">
+          {!state.settings.verticalTabs && (
+            <div className="tab-strip drag">
+              <div className="logo small">A</div>
+              <div className="tabs-scroll no-drag">{workspaceTabs.map(tabButton)}</div>
+              <button type="button" className="icon-btn new-tab-plus no-drag" onClick={() => invoke("new-tab")} aria-label="New tab"><Plus size={16} /></button>
+              <div className="spacer" />
+              <WindowControls />
             </div>
-            {suggestions.length > 0 && (
-              <div className="suggestions">
-                {suggestions.map((s) => (
-                  <button key={s.url} onMouseDown={() => go(s.url)}>
-                    <Search size={14} /><span><strong>{s.title}</strong><small>{s.url}</small></span><em>{s.kind}</em>
-                  </button>
-                ))}
+          )}
+
+          <header className="toolbar drag">
+            <div className="nav-btns no-drag">
+              <button className="icon-btn" disabled={!activeTab.canBack} onClick={() => invoke("back")} aria-label="Back"><ArrowLeft size={17} /></button>
+              <button className="icon-btn" disabled={!activeTab.canForward} onClick={() => invoke("forward")} aria-label="Forward"><ArrowRight size={17} /></button>
+              <button className="icon-btn" onClick={() => invoke(activeTab.loading ? "stop" : "reload")} aria-label="Reload">
+                {activeTab.loading ? <X size={16} /> : <RotateCw size={16} />}
+              </button>
+              <button className="icon-btn" onClick={() => invoke("home")} aria-label="Home"><Home size={16} /></button>
+            </div>
+
+            <div className="omnibox-wrap no-drag">
+              <div className={`omnibox ${omniboxFocused ? "focused" : ""}`}>
+                <button className="site-icon" onClick={() => setPanel(panel === "shield" ? "none" : "shield")} title="Site privacy">
+                  {activeTab.url.startsWith("https://") ? <Lock size={14} /> : activeTab.mode === "tor" ? <MoonStar size={14} /> : <Globe2 size={14} />}
+                </button>
+                <input
+                  ref={omniboxRef} value={omnibox} spellCheck={false}
+                  placeholder="Search or enter address — try a .onion in Tor mode"
+                  onFocus={() => setOmniboxFocused(true)}
+                  onBlur={() => setTimeout(() => setOmniboxFocused(false), 150)}
+                  onChange={(e) => setOmnibox(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") go(omnibox); if (e.key === "Escape") omniboxRef.current?.blur() }}
+                />
+                {activeTab.blocked > 0 && <span className="blocked-pill"><Shield size={12} /> {activeTab.blocked}</span>}
+                <button className="icon-btn tiny" onClick={() => invoke("toggle-bookmark")} aria-label="Bookmark">
+                  <Star size={15} fill={bookmarked ? "currentColor" : "none"} />
+                </button>
               </div>
-            )}
-          </div>
-
-          <div className="toolbar-actions no-drag">
-            <div className="mode-wrap">
-              <button className={`mode-btn ${activeTab.mode}`} title="Tab privacy mode"
-                onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); invoke("mode-menu", { x: Math.round(r.left), y: Math.round(r.bottom + 6) }) }}>
-                {(() => { const Icon = MODE_META[activeTab.mode].icon; return <Icon size={15} /> })()}
-                {MODE_META[activeTab.mode].label}<ChevronDown size={13} />
-              </button>
+              {suggestions.length > 0 && (
+                <div ref={suggestionsRef} className="suggestions">
+                  {suggestions.map((s) => (
+                    <button key={s.url} onMouseDown={() => go(s.url)}>
+                      <Search size={14} /><span><strong>{s.title}</strong><small>{s.url}</small></span><em>{s.kind}</em>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
-            <button className="icon-btn" title="Split view" onClick={() => invoke("split")}><Columns2 size={16} /></button>
-            <button className="icon-btn" title="Reader mode" onClick={() => invoke("reader")}><BookOpen size={16} /></button>
-            <button className="icon-btn" title="Downloads" onClick={() => setPanel(panel === "downloads" ? "none" : "downloads")}><Download size={16} /></button>
-            <button className="icon-btn" title="History" onClick={() => setPanel(panel === "history" ? "none" : "history")}><History size={16} /></button>
-            <button className="icon-btn" title={state.settings.theme === "black" ? "White palette" : "Black palette"} onClick={() => invoke("update-settings", { theme: state.settings.theme === "black" ? "white" : "black", accent: state.settings.theme === "black" ? "#111111" : "#ffffff" })}>{state.settings.theme === "black" ? <Sun size={16} /> : <Moon size={16} />}</button>
-            <button className={`icon-btn ${panel === "ai" ? "active" : ""}`} title="Muse AI" onClick={toggleAi}><Sparkles size={16} /></button>
-            <button className={`icon-btn ${state.settings.premium ? "premium-on" : ""}`} title="Aether Premium" onClick={() => setPanel(panel === "premium" ? "none" : "premium")}><Crown size={16} /></button>
-            <button className="icon-btn" title="Command palette" onClick={() => setPalette(true)}><Command size={16} /></button>
-            {state.settings.verticalTabs && <WindowControls />}
-          </div>
-          {activeTab.loading && <div className="load-bar" />}
-        </header>
 
-        {state.settings.bookmarksBar && (
-          <div className="bookmarks-bar">
-            {state.bookmarks.slice(0, 14).map((b) => (
-              <button key={b.id} onClick={() => go(b.url)}>{b.favicon && <img src={b.favicon} alt="" />}{b.title}</button>
-            ))}
-            {!state.bookmarks.length && <span>Bookmarks will appear here</span>}
-          </div>
-        )}
+            <div className="toolbar-actions no-drag">
+              <div className="mode-wrap">
+                <button className={`mode-btn ${activeTab.mode}`} title="Tab privacy mode"
+                  onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); invoke("mode-menu", { x: Math.round(r.left), y: Math.round(r.bottom + 6) }) }}>
+                  {(() => { const Icon = MODE_META[activeTab.mode].icon; return <Icon size={15} /> })()}
+                  {MODE_META[activeTab.mode].label}<ChevronDown size={13} />
+                </button>
+              </div>
+              <button className="icon-btn" title="Split view" onClick={() => invoke("split")}><Columns2 size={16} /></button>
+              <button className="icon-btn" title="Reader mode" onClick={() => invoke("reader")}><BookOpen size={16} /></button>
+              <button className="icon-btn" title="Downloads" onClick={() => setPanel(panel === "downloads" ? "none" : "downloads")}><Download size={16} /></button>
+              <button className="icon-btn" title="History" onClick={() => setPanel(panel === "history" ? "none" : "history")}><History size={16} /></button>
+              <button className="icon-btn" title={state.settings.theme === "black" ? "White palette" : "Black palette"} onClick={() => invoke("update-settings", { theme: state.settings.theme === "black" ? "white" : "black", accent: state.settings.theme === "black" ? "#111111" : "#ffffff" })}>{state.settings.theme === "black" ? <Sun size={16} /> : <Moon size={16} />}</button>
+              <button className={`icon-btn ${panel === "ai" ? "active" : ""}`} title="Muse AI" onClick={toggleAi}><Sparkles size={16} /></button>
+              <button className={`icon-btn ${state.settings.premium ? "premium-on" : ""}`} title="Aether Premium" onClick={() => setPanel(panel === "premium" ? "none" : "premium")}><Crown size={16} /></button>
+              <button className="icon-btn" title="Command palette" onClick={() => setPalette(true)}><Command size={16} /></button>
+              {state.settings.verticalTabs && <WindowControls />}
+            </div>
+            {activeTab.loading && <div className="load-bar" />}
+          </header>
+
+          {state.settings.bookmarksBar && (
+            <div className="bookmarks-bar">
+              {state.bookmarks.slice(0, 14).map((b) => (
+                <button key={b.id} onClick={() => go(b.url)}>{b.favicon && <img src={b.favicon} alt="" />}{b.title}</button>
+              ))}
+              {!state.bookmarks.length && <span>Bookmarks will appear here</span>}
+            </div>
+          )}
+        </div>
 
         <section className="content">
           {isNewTab && (
@@ -300,7 +361,7 @@ export default function App() {
                     <motion.button key={s.name} initial={{ opacity: 0, y: 14, scale: .94 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ type: "spring", bounce: .32, duration: .55, delay: .04 * i }}
                       whileHover={{ y: -4, scale: 1.04 }} whileTap={{ scale: .96 }}
                       onClick={() => go(s.url)}>
-                      <span className="fav-tile"><b>{s.name[0]}</b><img src={`https://www.google.com/s2/favicons?domain=${hostOf(s.url)}&sz=64`} alt="" onError={(e) => { (e.target as HTMLImageElement).style.display = "none" }} /></span>{s.name}
+                      <span className="fav-tile"><b>{s.name[0]}</b></span>{s.name}
                     </motion.button>
                   ))}
                 </div>
@@ -348,7 +409,7 @@ export default function App() {
         </section>
 
         {findOpen && (
-          <div className="find-bar">
+          <div ref={findBarRef} className="find-bar">
             <Search size={15} />
             <input autoFocus value={findText} placeholder="Find in page"
               onChange={(e) => { setFindText(e.target.value); invoke("find", { text: e.target.value }) }}
@@ -362,7 +423,7 @@ export default function App() {
 
       <AnimatePresence>
         {panel !== "none" && (
-          <motion.aside className={`panel ${panel === "ai" ? "ai-panel" : ""}`} initial={{ x: 380, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 380, opacity: 0 }} transition={{ type: "spring", bounce: .12, duration: .5 }}>
+          <motion.aside ref={panelRef} className={`panel ${panel === "ai" ? "ai-panel" : ""}`} initial={{ x: 380, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 380, opacity: 0 }} transition={{ type: "spring", bounce: .12, duration: .5 }}>
             <div className="panel-head">
               <strong>{panel === "ai" ? "Muse AI" : panel[0].toUpperCase() + panel.slice(1)}</strong>
               <button className="icon-btn" onClick={() => { if (panel === "ai") invoke("toggle-ai", { open: false }); setPanel("none") }}><X size={16} /></button>
@@ -461,7 +522,7 @@ export default function App() {
               </div>
             )}
             {panel === "ai" && (
-              <div className="ai-head">
+              <div ref={aiHeadRef} className="ai-head">
                 <p>Sign in with your Muse account below. Muse can read and work with the page you are on:</p>
                 <div className="grid-actions">
                   <button onClick={() => invoke("ai-ask", { prompt: "Summarize this page in simple points." })}>Summarize page</button>
@@ -506,7 +567,7 @@ export default function App() {
 
       <AnimatePresence>
         {state.notice && (
-          <motion.button className="toast" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 16 }}
+          <motion.button ref={toastRef} className="toast" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 16 }}
             onClick={() => invoke("dismiss-notice")}>{state.notice}</motion.button>
         )}
       </AnimatePresence>
