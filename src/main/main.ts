@@ -30,6 +30,16 @@ import {
   type SearchEngine,
 } from "./security"
 import {
+  DEFAULT_SHORTCUTS,
+  resolveTheme,
+  resolveWebsiteColorScheme,
+  toNativeThemeSource,
+  type NewTabBackground,
+  type ShortcutItem,
+  type ThemePreference,
+  type WebsiteColorScheme,
+} from "./theme"
+import {
   closeOtherTabsInList,
   closeTabInList,
   closeTabsToRightInList,
@@ -51,7 +61,11 @@ interface Settings {
   searchEngine: SearchEngine
   homepage: string
   accent: string
-  theme: "black" | "white"
+  theme: ThemePreference
+  websiteColorScheme: WebsiteColorScheme
+  newTabBackground: NewTabBackground
+  showRecentOnNewTab: boolean
+  shortcuts: ShortcutItem[]
   density: "comfortable" | "compact"
   verticalTabs: boolean
   bookmarksBar: boolean
@@ -84,6 +98,10 @@ const DEFAULT_SETTINGS: Settings = {
   homepage: "aether://newtab",
   accent: "#ffffff",
   theme: "black",
+  websiteColorScheme: "match",
+  newTabBackground: "radial",
+  showRecentOnNewTab: true,
+  shortcuts: DEFAULT_SHORTCUTS,
   density: "comfortable",
   verticalTabs: false,
   bookmarksBar: false,
@@ -159,6 +177,7 @@ let aiOpen = false
 let aiView: WebContentsView | null = null
 let notice = ""
 let reader: { title: string; text: string; url: string } | null = null
+let findResult: { activeMatchOrdinal: number; matches: number } | null = null
 let layout = { top: 108, left: 0, right: 0, bottom: 0, aiTop: 220, overlay: false }
 
 const views = new Map<string, WebContentsView>()
@@ -179,7 +198,8 @@ function loadStore() {
     downloads = raw.downloads || []
     workspaces = raw.workspaces?.length ? raw.workspaces : workspaces
     activeWorkspaceId = raw.activeWorkspaceId || "personal"
-    if (settings.restoreSession && Array.isArray(raw.sessionTabs) && raw.sessionTabs.length) {
+    const shouldRestore = settings.startupBehavior === "restore" && settings.restoreSession
+    if (shouldRestore && Array.isArray(raw.sessionTabs) && raw.sessionTabs.length) {
       tabs = raw.sessionTabs.map((t: TabState) => ({ ...t, loading: false, hibernated: true, audible: false }))
       activeTabId = tabs.find((t) => t.id === raw.activeTabId)?.id || tabs[0].id
     }
@@ -189,7 +209,10 @@ function loadStore() {
     settings.accent = settings.theme === "white" ? "#111111" : "#ffffff"
   }
   if (!tabs.length) {
-    const tab = makeTab(settings.homepage, "standard", activeWorkspaceId)
+    const startUrl = settings.startupBehavior === "homepage" && isAllowedNavigationUrl(settings.homepage)
+      ? settings.homepage
+      : "aether://newtab"
+    const tab = makeTab(startUrl, "standard", activeWorkspaceId)
     tabs = [tab]
     activeTabId = tab.id
   }
@@ -210,15 +233,29 @@ function saveStore() {
   }, 250)
 }
 
+function currentResolvedTheme() {
+  return resolveTheme(settings.theme, nativeTheme.shouldUseDarkColors)
+}
+
 function applyTheme() {
-  // Websites follow Aether's palette: black -> dark sites, white -> light.
-  nativeTheme.themeSource = settings.theme === "white" ? "light" : "dark"
+  nativeTheme.themeSource = toNativeThemeSource(settings.theme)
+  const resolved = currentResolvedTheme()
+  win?.setBackgroundColor(resolved === "white" ? "#f5f5f7" : "#050505")
+  const scheme = resolveWebsiteColorScheme(settings.websiteColorScheme, resolved)
+  for (const [, view] of views) {
+    if (!view.webContents.isDestroyed() && /^https?:/.test(view.webContents.getURL())) {
+      if (scheme) void view.webContents.insertCSS(`:root { color-scheme: ${scheme}; }`).catch(() => undefined)
+    }
+  }
 }
 
 function snapshot() {
   return {
     tabs, activeTabId, splitTabId, workspaces, activeWorkspaceId,
     bookmarks, history: history.slice(0, 500), downloads, settings,
+    resolvedTheme: currentResolvedTheme(),
+    findResult,
+    canReopenClosed: closedTabs.length > 0,
     torStatus, torBootstrap, torDetail, vpnStatus, vpnDetail, adblockReady, aiOpen, notice, reader,
     platform: process.platform,
     version: app.getVersion(),
@@ -450,8 +487,8 @@ const YOUTUBE_AD_SKIPPER = `(() => {
 })()`
 
 function injectCosmetics(tab: TabState, wc: WebContents) {
-  const scheme = settings.theme === "white" ? "light" : "dark"
-  void wc.insertCSS(`:root { color-scheme: ${scheme}; }`).catch(() => undefined)
+  const scheme = resolveWebsiteColorScheme(settings.websiteColorScheme, currentResolvedTheme())
+  if (scheme) void wc.insertCSS(`:root { color-scheme: ${scheme}; }`).catch(() => undefined)
   if (!settings.shield) return
   const url = wc.getURL()
   if (!/^https?:/.test(url)) return
@@ -542,6 +579,10 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
   wc.on("did-finish-load", () => injectCosmetics(tab, wc))
   wc.on("media-started-playing", update)
   wc.on("media-paused", update)
+  wc.on("found-in-page", (_e, result) => {
+    findResult = { activeMatchOrdinal: result.activeMatchOrdinal, matches: result.matches }
+    broadcast()
+  })
   wc.on("did-fail-load", (_e, code, description, validatedURL, isMainFrame) => {
     if (isMainFrame && code !== -3) {
       tab.loading = false
@@ -1187,8 +1228,14 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
       }
       layoutViews(); broadcast(); return true
     }
-    case "find": view?.webContents.findInPage(payload.text || "", { forward: payload.forward !== false, findNext: !!payload.findNext }); return true
-    case "stop-find": view?.webContents.stopFindInPage("clearSelection"); return true
+    case "find":
+      if (!payload.text) findResult = null
+      view?.webContents.findInPage(payload.text || "", { forward: payload.forward !== false, findNext: !!payload.findNext })
+      broadcast(); return true
+    case "stop-find":
+      findResult = null
+      view?.webContents.stopFindInPage("clearSelection")
+      broadcast(); return true
     case "zoom": await zoomActive(payload.delta || 0, !!payload.reset); return true
     case "print": view?.webContents.print(); return true
     case "save-page": if (tab) await savePage(tab); return true
@@ -1405,7 +1452,7 @@ async function createWindow() {
   applyTheme()
   win = new BrowserWindow({
     width: 1440, height: 900, minWidth: 760, minHeight: 520,
-    frame: false, backgroundColor: settings.theme === "white" ? "#f7f7f5" : "#0a0a0a", show: false,
+    frame: false, backgroundColor: currentResolvedTheme() === "white" ? "#f5f5f7" : "#050505", show: false,
     title: "Aether",
     icon: nativeImage.createEmpty(),
     webPreferences: {
@@ -1496,6 +1543,12 @@ else {
       notice = `Blocked insecure certificate for ${url}`
       broadcast()
       callback(false)
+    })
+    nativeTheme.on("updated", () => {
+      if (settings.theme === "system") {
+        applyTheme()
+        broadcast()
+      }
     })
     await createWindow()
     app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) void createWindow() })

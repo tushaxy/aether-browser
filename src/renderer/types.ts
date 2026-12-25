@@ -13,9 +13,16 @@ export interface DownloadState {
   id: string; filename: string; url: string; path: string
   received: number; total: number; state: string; startedAt: number; speed?: number
 }
+export interface ShortcutItem { id: string; name: string; url: string }
+export type ThemePreference = "black" | "white" | "system"
+export type WebsiteColorScheme = "match" | "default" | "light" | "dark"
+export type NewTabBackground = "minimal" | "radial" | "grid" | "contrast"
+
 export interface Settings {
   searchEngine: "duckduckgo" | "google" | "brave" | "bing"
-  homepage: string; accent: string; theme: "black" | "white"; density: "comfortable" | "compact"
+  homepage: string; accent: string; theme: ThemePreference; websiteColorScheme: WebsiteColorScheme
+  newTabBackground: NewTabBackground; showRecentOnNewTab: boolean; shortcuts: ShortcutItem[]
+  density: "comfortable" | "compact"
   verticalTabs: boolean; bookmarksBar: boolean; shield: boolean
   httpsUpgrade: boolean; blockThirdPartyCookies: boolean; memorySaver: boolean
   torHost: string; torPort: number
@@ -30,7 +37,10 @@ export interface BrowserState {
   tabs: TabState[]; activeTabId: string; splitTabId: string | null
   workspaces: Workspace[]; activeWorkspaceId: string
   bookmarks: Bookmark[]; history: HistoryItem[]; downloads: DownloadState[]
-  settings: Settings; torStatus: "unknown" | "starting" | "online" | "offline"; torBootstrap: number; torDetail: string
+  settings: Settings; resolvedTheme: "black" | "white"
+  findResult: { activeMatchOrdinal: number; matches: number } | null
+  canReopenClosed: boolean
+  torStatus: "unknown" | "starting" | "online" | "offline"; torBootstrap: number; torDetail: string
   vpnStatus: "unconfigured" | "starting" | "online" | "offline"; vpnDetail: string
   adblockReady: boolean; aiOpen: boolean
   notice: string; reader: { title: string; text: string; url: string } | null
