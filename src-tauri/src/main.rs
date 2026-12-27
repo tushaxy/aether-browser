@@ -914,8 +914,9 @@ fn main() {
         .setup(move |app| {
             let window = WindowBuilder::new(app, "main")
                 .title("Aether")
-                .inner_size(1440.0, 900.0)
+                .inner_size(1160.0, 720.0)
                 .min_inner_size(760.0, 520.0)
+                .center()
                 .decorations(false)
                 .build()?;
 
