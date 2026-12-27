@@ -1,5 +1,6 @@
 import React from "react"
 import { createRoot } from "react-dom/client"
+import "./aether-bridge"
 import App from "./App"
 import "./styles.css"
 

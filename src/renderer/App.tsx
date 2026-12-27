@@ -64,7 +64,22 @@ export default function App() {
       if (command === "downloads") setPanel((p) => p === "downloads" ? "none" : "downloads")
       if (command === "toggle-ai") setPanel((p) => { const next = p === "ai" ? "none" : "ai"; invoke("toggle-ai", { open: next === "ai" }); return next })
     })
-    return () => { offState(); offUi() }
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey
+      const k = e.key.toLowerCase()
+      if (mod && k === "k") { e.preventDefault(); setPalette((v) => !v) }
+      else if (mod && k === "l") { e.preventDefault(); omniboxRef.current?.focus(); omniboxRef.current?.select() }
+      else if (mod && k === "t" && !e.shiftKey) { e.preventDefault(); invoke("new-tab") }
+      else if (mod && e.shiftKey && k === "t") { e.preventDefault(); invoke("reopen-closed") }
+      else if (mod && e.shiftKey && k === "n") { e.preventDefault(); invoke("new-tab", { mode: "private" }) }
+      else if (mod && k === "f") { e.preventDefault(); setFindOpen(true) }
+      else if (mod && k === "d") { e.preventDefault(); invoke("toggle-bookmark") }
+      else if (mod && k === "h") { e.preventDefault(); setPanel((p) => p === "history" ? "none" : "history") }
+      else if (mod && k === "j") { e.preventDefault(); setPanel((p) => p === "downloads" ? "none" : "downloads") }
+      else if (e.key === "Escape") { setPalette(false) }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => { offState(); offUi(); window.removeEventListener("keydown", onKeyDown) }
   }, [])
 
   const activeTab = state?.tabs.find((t) => t.id === state.activeTabId)
@@ -284,7 +299,7 @@ export default function App() {
         <main className="main-col">
           <div ref={topChromeRef} className="top-chrome">
             {!state.settings.verticalTabs && (
-              <div className="tab-strip drag">
+              <div className="tab-strip drag" data-tauri-drag-region>
                 <div className="logo small">A</div>
                 <div
                   ref={tabsScrollRef}
@@ -303,7 +318,7 @@ export default function App() {
               </div>
             )}
 
-            <header className="toolbar drag">
+            <header className="toolbar drag" data-tauri-drag-region>
               <div className="nav-btns no-drag">
                 <button className="icon-btn" disabled={!activeTab.canBack} onClick={() => invoke("back")} aria-label="Back"><ArrowLeft size={17} /></button>
                 <button className="icon-btn" disabled={!activeTab.canForward} onClick={() => invoke("forward")} aria-label="Forward"><ArrowRight size={17} /></button>
