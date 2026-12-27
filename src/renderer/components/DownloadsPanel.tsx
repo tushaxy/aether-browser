@@ -1,7 +1,10 @@
 import { useMemo, useState } from "react"
-import { AlertTriangle, Download, RotateCw, Search } from "lucide-react"
+import { AlertTriangle, RotateCw, Search } from "lucide-react"
 import type { DownloadState } from "../types"
 import { estimateRemainingSeconds, formatEta } from "../../main/downloads"
+import { EmptyState } from "@/components/uistacks/empty-state"
+import { Progress } from "@/components/uistacks/progress"
+import { Tabs } from "@/components/uistacks/tabs"
 
 function formatBytes(n: number) {
   if (!n) return "0 B"
@@ -35,7 +38,7 @@ export function DownloadsPanel({
   }, [downloads, query, filter])
 
   return (
-    <div className="panel-body downloads-panel">
+    <div className="panel-body downloads-panel uikit-surface">
       <div className="downloads-head">
         <span>{downloads.length} download{downloads.length === 1 ? "" : "s"}</span>
         {downloads.length > 0 && (
@@ -53,13 +56,19 @@ export function DownloadsPanel({
             aria-label="Search downloads"
           />
         </div>
-        <div className="chip-row">
-          {(["all", "active", "completed", "failed"] as FilterKind[]).map((k) => (
-            <button key={k} type="button" className={filter === k ? "active" : ""} onClick={() => setFilter(k)}>
-              {k[0].toUpperCase() + k.slice(1)}
-            </button>
-          ))}
-        </div>
+        <Tabs
+          variant="pill"
+          size="sm"
+          label="Download status filter"
+          value={filter}
+          onValueChange={(v) => setFilter(v as FilterKind)}
+          items={[
+            { value: "all", label: "All", count: downloads.length },
+            { value: "active", label: "Active" },
+            { value: "completed", label: "Completed" },
+            { value: "failed", label: "Failed" },
+          ]}
+        />
       </div>
 
       {visible.map((d) => {
@@ -84,7 +93,15 @@ export function DownloadsPanel({
                 </div>
               )}
               {(d.state === "progressing" || d.state === "paused") && (
-                <div className="progress"><span style={{ width: `${pct}%` }} /></div>
+                <div className="my-1.5">
+                  <Progress
+                    value={pct}
+                    size="sm"
+                    showValue={false}
+                    tone={d.state === "paused" ? "accent" : "default"}
+                    aria-label={d.filename}
+                  />
+                </div>
               )}
               <div className="row-actions">
                 {d.state === "completed" && (
@@ -109,10 +126,23 @@ export function DownloadsPanel({
       })}
 
       {!visible.length && (
-        <div className="downloads-empty">
-          <Download size={28} />
-          <strong>{downloads.length ? "No matching downloads" : "No downloads yet"}</strong>
-          <p>{downloads.length ? "Try clearing your search or status filter." : "Files you download will appear here with progress, speed, and time remaining."}</p>
+        <div className="py-6">
+          <EmptyState
+            variant={downloads.length ? "no-results" : "first-use"}
+            size="sm"
+            align="center"
+            title={downloads.length ? "No matching downloads" : "No downloads yet"}
+            description={
+              downloads.length
+                ? "Try clearing your search or status filter."
+                : "Files you download will appear here with progress, speed, and time remaining."
+            }
+            primaryAction={
+              downloads.length
+                ? { label: "Reset filters", onClick: () => { setQuery(""); setFilter("all") } }
+                : undefined
+            }
+          />
         </div>
       )}
     </div>

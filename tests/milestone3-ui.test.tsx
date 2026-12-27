@@ -1,11 +1,21 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { DownloadsPanel } from "../src/renderer/components/DownloadsPanel"
 import type { DownloadState } from "../src/renderer/types"
 
 describe("DownloadsPanel UI", () => {
-  afterEach(() => cleanup())
+  beforeEach(() => {
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+  })
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
 
   it("filters by search and status, shows ETA, retry, and dangerous-file verify gate", () => {
     const invoke = vi.fn(async () => true)

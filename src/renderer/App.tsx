@@ -9,6 +9,7 @@ import {
 import type { BrowserState, Mode, TabState } from "./types"
 import { NewTabPage } from "./components/NewTabPage"
 import type { Panel } from "./components/SidePanels"
+import { SoundProvider as HopSoundProvider } from "@/components/hop/hop-sound"
 
 const SidePanelContent = lazy(() => import("./components/SidePanels").then((m) => ({ default: m.SidePanelContent })))
 
@@ -160,9 +161,14 @@ export default function App() {
     invoke("navigate", { input })
   }, [])
 
+  const effectiveTheme = state?.resolvedTheme || (state?.settings.theme === "white" ? "white" : "black")
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", effectiveTheme === "black")
+  }, [effectiveTheme])
+
   if (!state || !activeTab) return <div className="boot"><Sparkles /> Starting Aether…</div>
 
-  const effectiveTheme = state.resolvedTheme || (state.settings.theme === "white" ? "white" : "black")
   const effectiveAccent = state.settings.accent || (effectiveTheme === "white" ? "#111111" : "#f5f5f7")
 
   const cycleTheme = () => {
@@ -184,6 +190,8 @@ export default function App() {
     { label: "Bookmarks", hint: "Saved", run: () => setPanel("bookmarks") },
     { label: "Downloads", hint: "Ctrl+J", run: () => setPanel("downloads") },
     { label: "Settings", hint: "Appearance + Privacy", run: () => setPanel("settings") },
+    { label: "Aether Premium Gateway", hint: "Hop UI", run: () => setPanel("premium") },
+    { label: "UI Kit Studio", hint: "Hop + UI Stacks + Kobra", run: () => setPanel("uikit") },
     { label: "Clear browsing data", hint: "All modes", run: () => invoke("clear-data") },
     ...workspaceTabs.map((t) => ({ label: `Switch to ${t.title}`, hint: hostOf(t.url), run: () => invoke("activate-tab", { tabId: t.id }) })),
   ].filter((c) => c.label.toLowerCase().includes(paletteQuery.toLowerCase()))
@@ -236,7 +244,8 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion={state.settings.lowResourceMode ? "always" : "user"}>
-      <div className={`shell density-${state.settings.density}${state.settings.lowResourceMode ? " low-resource" : ""}`} data-theme={effectiveTheme} style={{ ["--accent" as any]: effectiveAccent }}>
+      <HopSoundProvider storageKey="hop-sound" haptics>
+        <div className={`shell density-${state.settings.density}${state.settings.lowResourceMode ? " low-resource" : ""}${effectiveTheme === "black" ? " dark" : ""}`} data-theme={effectiveTheme} style={{ ["--accent" as any]: effectiveAccent }}>
         {state.settings.verticalTabs && (
           <aside ref={sidebarRef} className="sidebar">
             <div className="brand drag">
@@ -437,7 +446,7 @@ export default function App() {
                 />
               )}
               <div className="panel-head">
-                <strong>{panel === "ai" ? "Muse AI" : panel[0].toUpperCase() + panel.slice(1)}</strong>
+                <strong>{panel === "ai" ? "Muse AI" : panel === "uikit" ? "UI Kit Studio" : panel[0].toUpperCase() + panel.slice(1)}</strong>
                 <button className="icon-btn" aria-label="Close panel" onClick={() => { if (panel === "ai") invoke("toggle-ai", { open: false }); setPanel("none") }}><X size={16} /></button>
               </div>
               <Suspense fallback={<div className="panel-body"><p className="hint">Loading…</p></div>}>
@@ -451,6 +460,7 @@ export default function App() {
                   invoke={invoke}
                   modeMeta={MODE_META}
                   aiHeadRef={aiHeadRef}
+                  setPanel={setPanel}
                 />
               </Suspense>
             </motion.aside>
@@ -489,7 +499,8 @@ export default function App() {
               onClick={() => invoke("dismiss-notice")}>{state.notice}</motion.button>
           )}
         </AnimatePresence>
-      </div>
+        </div>
+      </HopSoundProvider>
     </MotionConfig>
   )
 }

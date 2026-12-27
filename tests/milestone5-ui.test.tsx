@@ -147,7 +147,7 @@ describe("MusePanel UI", () => {
     })
     render(<MusePanel state={state} activeTab={state.tabs[0]} invoke={invoke} />)
 
-    fireEvent.click(screen.getByRole("button", { name: /Approve/i }))
+    fireEvent.click(screen.getByRole("button", { name: /Allow once/i }))
     expect(invoke).toHaveBeenCalledWith("muse-confirm-action", { messageId: "m1", actionId: "a1" })
   })
 })

@@ -1,15 +1,22 @@
 import { useState, type RefObject } from "react"
 import {
-  AlertTriangle, BookOpen, Bookmark, Camera, Clock3, CreditCard, Crown, Download,
-  ExternalLink, Pin, Printer, RefreshCw, Trash2, Upload, X,
+  AlertTriangle, BookOpen, Bookmark, Camera, Clock3, Download,
+  ExternalLink, Layers, Pin, Printer, RefreshCw, Trash2, Upload, X,
 } from "lucide-react"
 import type { BrowserState, Mode, TabState } from "../types"
 import { DownloadsPanel } from "./DownloadsPanel"
 import { NetworkPanel } from "./NetworkPanel"
 import { MusePanel } from "./MusePanel"
+import { PremiumGateway } from "./PremiumGateway"
+import { UIStudioPanel } from "./UIStudioPanel"
 import { isShieldActiveForUrl } from "../../main/network"
+import { Badge } from "@/components/uistacks/badge"
+import { EmptyState } from "@/components/uistacks/empty-state"
+import { Switch } from "@/components/uistacks/switch"
+import { ThemeToggle } from "@/components/uistacks/theme-toggle"
+import { CopyButton } from "@/components/hop/copy-button"
 
-export type Panel = "none" | "history" | "bookmarks" | "downloads" | "settings" | "shield" | "network" | "notes" | "ai" | "premium"
+export type Panel = "none" | "history" | "bookmarks" | "downloads" | "settings" | "shield" | "network" | "notes" | "ai" | "premium" | "uikit"
 
 function hostOf(url: string) {
   try { return new URL(url).hostname } catch { return url }
@@ -31,10 +38,11 @@ interface SidePanelContentProps {
   invoke: (action: string, payload?: unknown) => Promise<any>
   modeMeta: Record<Mode, { label: string; hint: string; icon: any }>
   aiHeadRef: RefObject<HTMLDivElement | null>
+  setPanel?: (p: Panel) => void
 }
 
 export function SidePanelContent({
-  panel, state, activeTab, notes, setNotes, go, invoke, modeMeta, aiHeadRef,
+  panel, state, activeTab, notes, setNotes, go, invoke, modeMeta, aiHeadRef, setPanel,
 }: SidePanelContentProps) {
   if (panel === "history") {
     return (
@@ -49,7 +57,17 @@ export function SidePanelContent({
             <button className="icon-btn tiny" aria-label="Remove history entry" onClick={() => invoke("remove-history", { id: h.id })}><X size={13} /></button>
           </div>
         ))}
-        {!state.history.length && <p className="empty">No history yet. Private and Tor tabs are never saved here.</p>}
+        {!state.history.length && (
+          <div className="uikit-surface py-6">
+            <EmptyState
+              variant="first-use"
+              size="sm"
+              align="center"
+              title="No history yet"
+              description="Private and Tor tabs are never saved here."
+            />
+          </div>
+        )}
       </div>
     )
   }
@@ -70,7 +88,17 @@ export function SidePanelContent({
             <button className="icon-btn tiny" aria-label="Remove bookmark" onClick={() => invoke("remove-bookmark", { id: b.id })}><X size={13} /></button>
           </div>
         ))}
-        {!state.bookmarks.length && <p className="empty">Press Ctrl+D or the star to bookmark a page.</p>}
+        {!state.bookmarks.length && (
+          <div className="uikit-surface py-6">
+            <EmptyState
+              variant="first-use"
+              size="sm"
+              align="center"
+              title="No bookmarks yet"
+              description="Press Ctrl+D or the star to bookmark a page."
+            />
+          </div>
+        )}
       </div>
     )
   }
@@ -97,7 +125,13 @@ export function SidePanelContent({
     const perms = siteOrigin ? (state.settings.sitePermissions?.[siteOrigin] || {}) : {}
     const shieldOnSite = isShieldActiveForUrl(state.settings.shield, activeTab.url, state.settings.shieldExceptions || [])
     return (
-      <div className="panel-body shield-panel">
+      <div className="panel-body shield-panel uikit-surface">
+        <div className="flex items-center justify-between gap-2">
+          <Badge tone={shieldOnSite ? "success" : "warning"} dot>
+            {shieldOnSite ? "Shield Active" : "Shield Paused"}
+          </Badge>
+          <CopyButton value={activeTab.url} label="Copy URL" />
+        </div>
         <div className="score">{Math.max(40, 100 - activeTab.blocked * 2)}<small>privacy score</small></div>
         <Row label="Site" value={hostOf(activeTab.url)} />
         <Row label="Shield on this site" value={shieldOnSite ? "Active" : "Paused"} />
@@ -162,8 +196,13 @@ export function SidePanelContent({
     return <MusePanel state={state} activeTab={activeTab} invoke={invoke} />
   }
 
-  if (panel === "premium") return <PremiumPanel state={state} invoke={invoke} />
-  return <SettingsPanel state={state} activeTab={activeTab} invoke={invoke} />
+  if (panel === "premium") {
+    return <PremiumGateway state={state} invoke={invoke} onOpenSettings={setPanel ? () => setPanel("settings") : undefined} />
+  }
+  if (panel === "uikit") {
+    return <UIStudioPanel state={state} invoke={invoke} />
+  }
+  return <SettingsPanel state={state} activeTab={activeTab} invoke={invoke} setPanel={setPanel} />
 }
 
 const ACCENTS = [
@@ -177,10 +216,12 @@ function SettingsPanel({
   state,
   activeTab,
   invoke,
+  setPanel,
 }: {
   state: BrowserState
   activeTab: TabState
   invoke: (a: string, p?: unknown) => Promise<any>
+  setPanel?: (p: Panel) => void
 }) {
   const s = state.settings
   const [clearCache, setClearCache] = useState(true)
@@ -190,9 +231,9 @@ function SettingsPanel({
 
   const update = (patch: Partial<typeof s>) => invoke("update-settings", patch)
   const Toggle = ({ label, value, onChange }: { label: string; value: boolean; onChange: (v: boolean) => void }) => (
-    <label className="toggle-row"><span>{label}</span>
-      <button type="button" role="switch" aria-checked={value} className={`toggle ${value ? "on" : ""}`} onClick={() => onChange(!value)}><span /></button>
-    </label>
+    <div className="uikit-surface">
+      <Switch side="left" size="sm" checked={value} onCheckedChange={onChange} label={label} />
+    </div>
   )
 
   const clearTypes = [
@@ -313,6 +354,13 @@ function SettingsPanel({
         </select>
       </label>
       <div className="field">Theme
+        <div className="uikit-surface mb-2">
+          <ThemeToggle
+            content="labels"
+            value={state.resolvedTheme === "black" ? "dark" : "light"}
+            onValueChange={(mode) => update({ theme: mode === "dark" ? "black" : "white" })}
+          />
+        </div>
         <div className="palette-options three-col">
           <button type="button" className={s.theme === "black" ? "active" : ""} onClick={() => update({ theme: "black" })}>
             <span className="swatch black"><i /><i /><i /></span><strong>Dark</strong><small>Graphite chrome</small>
@@ -395,6 +443,14 @@ function SettingsPanel({
         Tor: <strong>{state.torStatus}</strong> — {state.torDetail}<br />
         VPN: <strong>{state.vpnStatus}</strong> — {state.vpnDetail}
       </p>
+      <div className="uikit-surface flex flex-row flex-wrap items-center gap-2">
+        <Badge tone="pro" size="sm">Hop UI + UI Stacks + Kobra</Badge>
+        {setPanel && (
+          <button type="button" className="primary-btn" onClick={() => setPanel("uikit")}>
+            <Layers size={14} /> Open UI Kit Studio
+          </button>
+        )}
+      </div>
       <button className="primary-btn" onClick={() => invoke("open-logs")}>Open logs folder (tor.log / vpn.log)</button>
       <p className="hint">
         Aether {state.version} · Electron {state.versions?.electron || "—"} · Chromium {state.versions?.chrome || "—"} · Node {state.versions?.node || "—"}
@@ -405,38 +461,6 @@ function SettingsPanel({
 
       <h3>Reset</h3>
       <button className="danger-btn" onClick={() => invoke("reset-settings")}><Trash2 size={14} /> Reset settings to defaults</button>
-    </div>
-  )
-}
-
-function PremiumPanel({ state, invoke }: { state: BrowserState; invoke: (a: string, p?: unknown) => Promise<any> }) {
-  const [key, setKey] = useState("")
-  const premium = state.settings.premium
-  return (
-    <div className="panel-body premium-panel">
-      <div className="premium-hero">
-        <Crown size={30} />
-        <h3>Aether Premium</h3>
-        <p>{premium ? "Premium is active on this device. Thank you for supporting Aether." : "The finest browser, unlocked. Ad-free, Tor and free VPN stay free forever."}</p>
-      </div>
-      <div className="plan-card">
-        <span>Free</span><strong>₹0</strong>
-        <ul><li>Ad-free Shields</li><li>Bundled Tor</li><li>Free WARP VPN</li><li>Muse AI sidebar</li></ul>
-      </div>
-      <div className="plan-card featured">
-        <span>Premium</span><strong>₹149<small>/month</small></strong>
-        <ul><li>Everything in Free</li><li>Priority updates</li><li>Support Aether development</li></ul>
-        {!premium && <button className="primary-btn" onClick={() => invoke("open-checkout")}><CreditCard size={15} /> Pay with UPI / card</button>}
-      </div>
-      {!premium && (
-        <>
-          <label className="field">Already paid? Enter license key
-            <input value={key} placeholder="AETHER-XXXX-XXXX-XXXX" onChange={(e) => setKey(e.target.value)} />
-          </label>
-          <button className="primary-btn" onClick={() => invoke("activate-premium", { key })}>Activate Premium</button>
-          <p className="hint">Payments run through Razorpay/Stripe (UPI, cards, netbanking). Connect your payment link in Settings → Premium to start accepting money.</p>
-        </>
-      )}
     </div>
   )
 }

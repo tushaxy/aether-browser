@@ -1,0 +1,43 @@
+{
+  "jsPlugins": ["@shadcn/lint", "./plugin.js"],
+  "rules": {
+    "shadcn/no-unknown-classes": "error",
+    "shadcn/no-restyle": [
+      "error",
+      {
+        "allow": ["layout"],
+        "contracts": [
+          {
+            "pattern": "Trigger$",
+            "allow": ["layout", "color", "typography", "spacing", "shape", "effects", "motion"]
+          }
+        ]
+      }
+    ],
+    "shadcn/no-raw-colors": "error",
+    "shadcn/no-arbitrary-values": [
+      "warn",
+      {
+        "allow": [
+          "text-*",
+          "transition-*",
+          "ease-*",
+          "duration-*",
+          "delay-*",
+          "grid-cols-*",
+          "grid-rows-*",
+          "max-w-*",
+          "min-w-*",
+          "leading-*",
+          "font-*",
+          "content-*",
+          "*:content-*"
+        ]
+      }
+    ],
+    "shadcn/no-inline-styles": "warn",
+    "shadcn/require-static-classes": "warn",
+    "kobra/no-raw-elements": "error",
+    "kobra/no-label-swap": "error"
+  }
+}
