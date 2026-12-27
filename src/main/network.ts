@@ -21,6 +21,37 @@ export function hostFromUrl(rawUrl: string): string {
   }
 }
 
+const YT_AD_HOST_SUFFIXES = [
+  "doubleclick.net",
+  "googlesyndication.com",
+  "googleadservices.com",
+  "imasdk.googleapis.com",
+  "2mdn.net",
+]
+
+export function isYouTubeAdRequest(rawUrl: string, sourceUrl = ""): boolean {
+  try {
+    const u = new URL(rawUrl)
+    const host = u.hostname.toLowerCase()
+    if (YT_AD_HOST_SUFFIXES.some((s) => host === s || host.endsWith("." + s))) {
+      return true
+    }
+    const isYtHost = /(^|\.)youtube(-nocookie)?\.com$/.test(host) || host === "youtu.be"
+    if (isYtHost && /^\/(pagead\/|api\/stats\/ads|ptracking|get_midroll_info)/.test(u.pathname)) {
+      return true
+    }
+    if (host.endsWith(".googlevideo.com") && u.pathname.startsWith("/videoplayback")) {
+      if (u.searchParams.has("oad") || u.searchParams.has("adformat") || u.searchParams.has("ad_type")) {
+        return true
+      }
+      if (sourceUrl && /doubleclick|pagead/i.test(sourceUrl)) return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
 export function isShieldActiveForUrl(globalShield: boolean, rawUrl: string, exceptions: string[]): boolean {
   if (!globalShield) return false
   const host = hostFromUrl(rawUrl)

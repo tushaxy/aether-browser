@@ -33,7 +33,8 @@ import {
 } from "./security"
 import { isDangerousDownload } from "./downloads"
 import { parseBookmarksHtml, serializeBookmarksHtml } from "./bookmarks"
-import { isShieldActiveForUrl, parseWireGuardConf, toggleHostException, type WireGuardConfig } from "./network"
+import { isShieldActiveForUrl, isYouTubeAdRequest, parseWireGuardConf, toggleHostException, type WireGuardConfig } from "./network"
+import { YOUTUBE_SHIELD_SCRIPT } from "./youtube-shield"
 import {
   buildMusePromptMessages,
   DEFAULT_MUSE_CONFIG,
@@ -530,7 +531,9 @@ async function configureSession(mode: Mode): Promise<Session> {
         callback({})
         return
       }
-      let blocked = TRACKER_HOSTS.some((h) => url.hostname === h || url.hostname.endsWith("." + h))
+      let blocked =
+        TRACKER_HOSTS.some((h) => url.hostname === h || url.hostname.endsWith("." + h)) ||
+        isYouTubeAdRequest(details.url, siteUrl)
       let redirect: string | undefined
       if (!blocked && adblocker) {
         try {
@@ -627,10 +630,12 @@ async function initAdblocker(forceRefresh = false) {
 
 const YOUTUBE_AD_CSS = `
   ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-banner-promo-renderer,
-  ytd-statement-banner-renderer, ytd-ad-slot-renderer, #masthead-ad,
+  ytd-statement-banner-renderer, #masthead-ad, #player-ads,
+  .video-ads, .ytp-ad-module, .ytp-ad-player-overlay, .ytp-ad-player-overlay-layout,
   .ytp-ad-overlay-container, .ytp-ad-text-overlay, .ytp-ad-image-overlay,
   ytd-promoted-sparkles-web-renderer, ytd-promoted-video-renderer,
   ytd-display-ad-renderer, ytd-compact-promoted-video-renderer,
+  ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],
   tp-yt-paper-dialog:has(yt-mealbar-promo-renderer), ytd-mealbar-promo-renderer
   { display: none !important; }`
 
@@ -644,6 +649,7 @@ function injectCosmetics(tab: TabState, wc: WebContents) {
     const u = new URL(url)
     if (/(^|\.)youtube\.com$/.test(u.hostname) || u.hostname === "youtu.be") {
       void wc.insertCSS(YOUTUBE_AD_CSS).catch(() => undefined)
+      void wc.executeJavaScript(YOUTUBE_SHIELD_SCRIPT, true).catch(() => undefined)
     }
     if (adblocker) {
       const parts = u.hostname.split(".")
@@ -2289,7 +2295,8 @@ async function createWindow() {
       await wait(3500)
       const pageShot = await views.get(tab.id)!.webContents.capturePage()
       fs.writeFileSync(process.env.AETHER_SMOKE.replace(/\.png$/, "-page.png"), pageShot.toPNG())
-      console.log("AETHER_SMOKE_OK", tab.title, tab.url, JSON.stringify(views.get(tab.id)?.getBounds()), win.contentView.children.length, layout)
+      const shieldFlag = await views.get(tab.id)!.webContents.executeJavaScript("Boolean(window.__aetherShields)").catch(() => false)
+      console.log("AETHER_SMOKE_OK", tab.title, tab.url, JSON.stringify(views.get(tab.id)?.getBounds()), win.contentView.children.length, layout, "SHIELD=" + shieldFlag, "BLOCKED=" + tab.blocked)
     }
     app.quit()
   }
@@ -2343,6 +2350,9 @@ async function openAppWindow(url: string) {
   appWin.focus()
 }
 
+if (process.env.AETHER_SMOKE) {
+  app.setPath("userData", path.join(app.getPath("temp"), "aether-smoke-userdata"))
+}
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) app.quit()
 else {
@@ -2359,6 +2369,9 @@ else {
       app.on("window-all-closed", () => app.quit())
       return
     }
+    ipcMain.on("aether:youtube-shield-enabled", (event, pageUrl: string) => {
+      event.returnValue = isShieldActiveForUrl(settings.shield, String(pageUrl || ""), settings.shieldExceptions || [])
+    })
     ipcMain.handle("aether:invoke", (event, action: string, payload: unknown) => {
       if (event.sender !== win?.webContents) return false
       if (!isValidIpcAction(action, payload)) return false
