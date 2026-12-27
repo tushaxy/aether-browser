@@ -17,9 +17,20 @@ const VALID_DOWNLOAD_OPS = new Set<string>(["open", "show", "pause", "resume", "
 
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
 
+export const INTERNAL_PAGE_URLS = new Set<string>([
+  "aether://newtab",
+  "aether://pay",
+  "aether://muse",
+  "aether://studio",
+])
+
+export function isInternalPageUrl(raw: string): boolean {
+  return INTERNAL_PAGE_URLS.has(raw.trim().toLowerCase())
+}
+
 export function isAllowedNavigationUrl(raw: string): boolean {
   const value = raw.trim()
-  if (value === "aether://newtab") return true
+  if (isInternalPageUrl(value)) return true
   if (value.startsWith("view-source:")) {
     const inner = value.slice("view-source:".length)
     return /^https?:\/\//i.test(inner)
@@ -58,7 +69,7 @@ export function isThirdPartyRequest(requestUrl: string, firstPartyUrl?: string):
 export function normalizeInput(input: string, searchEngine: SearchEngine = "duckduckgo"): string {
   const value = input.trim()
   if (!value) return "aether://newtab"
-  if (value === "aether://newtab") return value
+  if (isInternalPageUrl(value)) return value.toLowerCase()
   if (value.startsWith("view-source:") && isAllowedNavigationUrl(value)) return value
 
   // Only pass through explicit http/https URLs; anything else like javascript:,

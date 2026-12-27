@@ -29,6 +29,17 @@ const YT_AD_HOST_SUFFIXES = [
   "2mdn.net",
 ]
 
+export function isYouTubeJsonNoopRequest(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl)
+    const host = u.hostname.toLowerCase()
+    const isYtHost = /(^|\.)youtube(-nocookie)?\.com$/.test(host) || host === "youtu.be"
+    return isYtHost && /^\/(youtubei\/v1\/player\/ad_break|get_midroll_info|api\/stats\/ads|ptracking|pagead\/adview)/.test(u.pathname)
+  } catch {
+    return false
+  }
+}
+
 export function isYouTubeAdRequest(rawUrl: string, sourceUrl = ""): boolean {
   try {
     const u = new URL(rawUrl)
@@ -37,7 +48,7 @@ export function isYouTubeAdRequest(rawUrl: string, sourceUrl = ""): boolean {
       return true
     }
     const isYtHost = /(^|\.)youtube(-nocookie)?\.com$/.test(host) || host === "youtu.be"
-    if (isYtHost && /^\/(pagead\/|api\/stats\/ads|ptracking|get_midroll_info)/.test(u.pathname)) {
+    if (isYtHost && /^\/(pagead\/|api\/stats\/ads|ptracking|get_midroll_info|youtubei\/v1\/player\/ad_break)/.test(u.pathname)) {
       return true
     }
     if (host.endsWith(".googlevideo.com") && u.pathname.startsWith("/videoplayback")) {

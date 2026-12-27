@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@source "../components";
+@source "../lib";
 
 /* Aether design system — restrained black/white product UI.
    Reference direction: ThinkUI / 21st (real product screens), Linear, Arc, Raycast, Vercel.
@@ -579,7 +581,7 @@ button:active { transform: scale(.96); }
   display: flex; flex-direction: column; align-items: flex-start; gap: 5px; text-align: left; color: var(--text);
   transition: transform .35s var(--spring), box-shadow .3s, border-color .2s;
 }
-.mode-cards button:hover { transform: translateY(-3px) scale(1.01); box-shadow: 0 16px 40px rgba(0,0,0,.12); }
+.mode-cards button:hover { transform: translateY(-2px); box-shadow: 0 16px 40px rgba(0,0,0,.12); }
 .mode-cards button.active { border-color: var(--text); box-shadow: 0 0 0 1px var(--text), 0 14px 36px rgba(0,0,0,.12); }
 .mode-cards small { color: var(--muted); } .mode-cards em { color: var(--faint); font-style: normal; font-size: 11.5px; text-transform: capitalize; }
 .privacy-strip { display: flex; justify-content: center; gap: 22px; margin-top: 26px; color: var(--faint); font-size: 12.5px; flex-wrap: wrap; }
@@ -592,7 +594,7 @@ button:active { transform: scale(.96); }
 .premium-hero p { color: var(--muted); line-height: 1.55; font-size: 13.5px; }
 .plan-card { border: 1px solid var(--line); border-radius: 18px; padding: 18px; margin: 14px 0; background: var(--surface); }
 .plan-card.featured { border-color: var(--text); box-shadow: 0 16px 44px rgba(0,0,0,.13); }
-.plan-card span { color: var(--muted); font-weight: 600; font-size: 12.5px; text-transform: uppercase; letter-spacing: .08em; }
+.plan-card span { color: var(--muted); font-weight: 600; font-size: 13px; }
 .plan-card strong { display: block; font-size: 34px; letter-spacing: -.03em; margin: 4px 0 10px; }
 .plan-card strong small { font-size: 14px; color: var(--muted); }
 .plan-card ul { margin: 0 0 14px; padding-left: 18px; color: var(--muted); line-height: 1.75; font-size: 13.5px; }
@@ -616,7 +618,7 @@ button:active { transform: scale(.96); }
   --line-strong:rgba(0,0,0,.16); --text:#1d1d1f; --muted:#6e6e73; --faint:#86868b;
 }
 .shell { font-size:13.5px; }
-header, .toolbar-wrap, .topbar { background:var(--chrome); border-bottom:1px solid var(--line); }
+.top-chrome > header, .toolbar-wrap, .topbar { background:var(--chrome); border-bottom:1px solid var(--line); }
 .tab-strip { padding:9px 12px 5px; }
 .tab-strip .tab { font-size:13px; font-weight:500; color:var(--muted); padding:0 12px; }
 .tab-strip .tab.active { color:var(--text); font-weight:590; box-shadow:0 6px 20px rgba(0,0,0,.16), inset 0 1px 0 rgba(255,255,255,.06); }
@@ -643,7 +645,7 @@ header, .toolbar-wrap, .topbar { background:var(--chrome); border-bottom:1px sol
 .mode-cards button.active { border-color:var(--line-strong); box-shadow:0 0 0 1px var(--line-strong), 0 18px 48px rgba(0,0,0,.14); }
 
 /* iOS-grouped settings + toggles */
-.settings h3 { font-size:12px; text-transform:uppercase; letter-spacing:.09em; color:var(--faint); margin:26px 2px 10px; font-weight:650; }
+.settings h3 { font-size: 13px; color: var(--muted); margin: 24px 2px 10px; font-weight: 600; }
 .toggle-row { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:13px 16px; background:var(--surface); border:1px solid var(--line); border-bottom:0; font-size:14px; }
 .toggle-row:first-of-type { border-radius:16px 16px 0 0; }
 .toggle-row:last-of-type { border-bottom:1px solid var(--line); border-radius:0 0 16px 16px; margin-bottom:12px; }
@@ -712,7 +714,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 14px; border-radius: 16px; border: 1px solid var(--line-strong);
   background: var(--surface); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 12px;
 }
-.customize-section span { display: block; font-size: 11.5px; font-weight: 600; color: var(--faint); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .06em; }
+.customize-section span { display: block; font-size: 12.5px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
 .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip-row button {
   padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line);
@@ -2036,6 +2038,20 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   gap: 12px;
 }
 
+.uikit-surface .field,
+.uikit-surface .field-grid label {
+  color: var(--fg-muted);
+}
+
+.uikit-surface .field input,
+.uikit-surface .field select,
+.uikit-surface .field-grid input,
+.uikit-surface .field-grid select {
+  color: var(--fg);
+  background: var(--bg);
+  border-color: var(--border);
+}
+
 .hero-search input:focus-visible,
 .omnibox input:focus-visible,
 .palette-input input:focus-visible,
@@ -2043,4 +2059,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .muse-input input:focus-visible {
   outline: none;
   box-shadow: none;
+}
+
+.aether-page-canvas {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 32px 24px 64px;
 }

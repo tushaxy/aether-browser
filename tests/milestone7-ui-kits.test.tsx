@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { MotionConfig } from "motion/react"
 import { SoundProvider } from "@/components/hop/hop-sound"
 import { PremiumGateway } from "../src/renderer/components/PremiumGateway"
+import { PayPage } from "../src/renderer/components/PayPage"
+import { MuseWorkspace } from "../src/renderer/components/MuseWorkspace"
 import { UIStudioPanel } from "../src/renderer/components/UIStudioPanel"
 import { DownloadsPanel } from "../src/renderer/components/DownloadsPanel"
 import type { BrowserState } from "../src/renderer/types"
@@ -190,5 +192,43 @@ describe("Hop UI, UI Stacks, and Kobra integration", () => {
 
     expect(screen.getByText("No downloads yet")).toBeTruthy()
     expect(screen.getByRole("tab", { name: /Completed/i })).toBeTruthy()
+  })
+
+  it("renders full-canvas PayPage allowing the owner to link their own UPI ID without collecting PIN/card data", () => {
+    const invoke = vi.fn(async () => true)
+    const state = makeState()
+    render(
+      <MotionConfig reducedMotion="always">
+        <SoundProvider>
+          <PayPage state={state} invoke={invoke} />
+        </SoundProvider>
+      </MotionConfig>,
+    )
+
+    expect(screen.getByRole("heading", { name: "Aether Pay" })).toBeTruthy()
+    expect(screen.getByText(/Your UPI & Gateway Setup/i)).toBeTruthy()
+    expect(screen.queryByPlaceholderText(/upi pin|atm pin|card number|cvv/i)).toBeNull()
+
+    fireEvent.change(screen.getByLabelText("Your UPI ID"), { target: { value: "tushar@okaxis" } })
+    fireEvent.click(screen.getByRole("button", { name: /Save Payment Details/i }))
+
+    expect(invoke).toHaveBeenCalledWith("update-settings", {
+      upiId: "tushar@okaxis",
+      merchantName: "Aether",
+      paymentLink: "",
+    })
+  })
+
+  it("renders full-canvas MuseWorkspace with provider setup, Kobra Orb, and empty onboarding", () => {
+    const invoke = vi.fn(async () => true)
+    const state = makeState()
+    render(
+      <MotionConfig reducedMotion="always">
+        <MuseWorkspace state={state} activeTab={state.tabs[0]} invoke={invoke} />
+      </MotionConfig>,
+    )
+
+    expect(screen.getByRole("heading", { name: "Muse AI" })).toBeTruthy()
+    expect(screen.getByText(/Ask anything or compare open tabs/i)).toBeTruthy()
   })
 })

@@ -12,6 +12,9 @@ import type { Panel } from "./components/SidePanels"
 import { SoundProvider as HopSoundProvider } from "@/components/hop/hop-sound"
 
 const SidePanelContent = lazy(() => import("./components/SidePanels").then((m) => ({ default: m.SidePanelContent })))
+const PayPage = lazy(() => import("./components/PayPage").then((m) => ({ default: m.PayPage })))
+const MuseWorkspace = lazy(() => import("./components/MuseWorkspace").then((m) => ({ default: m.MuseWorkspace })))
+const UIStudioPanel = lazy(() => import("./components/UIStudioPanel").then((m) => ({ default: m.UIStudioPanel })))
 
 const invoke = (action: string, payload?: unknown) => window.aether.invoke(action, payload)
 
@@ -70,6 +73,10 @@ export default function App() {
     [state],
   )
   const isNewTab = activeTab?.url === "aether://newtab"
+  const isPayPage = activeTab?.url === "aether://pay"
+  const isMusePage = activeTab?.url === "aether://muse"
+  const isStudioPage = activeTab?.url === "aether://studio"
+  const isInternalPage = isNewTab || isPayPage || isMusePage || isStudioPage
   const bookmarked = !!activeTab && state?.bookmarks.some((b) => b.url === activeTab.url)
 
   useEffect(() => {
@@ -167,7 +174,7 @@ export default function App() {
     document.documentElement.classList.toggle("dark", effectiveTheme === "black")
   }, [effectiveTheme])
 
-  if (!state || !activeTab) return <div className="boot"><Sparkles /> Starting Aether…</div>
+  if (!state || !activeTab) return <div className="boot"><Globe2 size={18} /> Starting Aether…</div>
 
   const effectiveAccent = state.settings.accent || (effectiveTheme === "white" ? "#111111" : "#f5f5f7")
 
@@ -190,8 +197,9 @@ export default function App() {
     { label: "Bookmarks", hint: "Saved", run: () => setPanel("bookmarks") },
     { label: "Downloads", hint: "Ctrl+J", run: () => setPanel("downloads") },
     { label: "Settings", hint: "Appearance + Privacy", run: () => setPanel("settings") },
-    { label: "Aether Premium Gateway", hint: "Hop UI", run: () => setPanel("premium") },
-    { label: "UI Kit Studio", hint: "Hop + UI Stacks + Kobra", run: () => setPanel("uikit") },
+    { label: "Aether Pay (UPI & Checkout)", hint: "aether://pay", run: () => { setPanel("none"); go("aether://pay") } },
+    { label: "Muse AI Full Workspace", hint: "aether://muse", run: () => { setPanel("none"); go("aether://muse") } },
+    { label: "UI Kit Studio", hint: "aether://studio", run: () => { setPanel("none"); go("aether://studio") } },
     { label: "Clear browsing data", hint: "All modes", run: () => invoke("clear-data") },
     ...workspaceTabs.map((t) => ({ label: `Switch to ${t.title}`, hint: hostOf(t.url), run: () => invoke("activate-tab", { tabId: t.id }) })),
   ].filter((c) => c.label.toLowerCase().includes(paletteQuery.toLowerCase()))
@@ -260,7 +268,7 @@ export default function App() {
                 </button>
               ))}
               <form onSubmit={(e) => { e.preventDefault(); if (newWorkspace.trim()) { invoke("new-workspace", { name: newWorkspace.trim() }); setNewWorkspace("") } }}>
-                <input value={newWorkspace} onChange={(e) => setNewWorkspace(e.target.value)} placeholder="New workspace" />
+                <input aria-label="New workspace name" value={newWorkspace} onChange={(e) => setNewWorkspace(e.target.value)} placeholder="New workspace" />
                 <button aria-label="Add workspace"><Plus size={14} /></button>
               </form>
             </div>
@@ -316,7 +324,7 @@ export default function App() {
                     {activeTab.url.startsWith("https://") ? <Lock size={14} /> : activeTab.mode === "tor" ? <MoonStar size={14} /> : <Globe2 size={14} />}
                   </button>
                   <input
-                    ref={omniboxRef} value={omnibox} spellCheck={false}
+                    ref={omniboxRef} aria-label="Address bar" value={omnibox} spellCheck={false}
                     placeholder="Search or enter address — try a .onion in Tor mode"
                     onFocus={() => setOmniboxFocused(true)}
                     onBlur={() => setTimeout(() => setOmniboxFocused(false), 150)}
@@ -355,8 +363,8 @@ export default function App() {
                 <button className="icon-btn" title={`Theme: ${state.settings.theme} (click to switch)`} aria-label="Switch theme" onClick={cycleTheme}>
                   {effectiveTheme === "black" ? <Sun size={16} /> : <Moon size={16} />}
                 </button>
-                <button className={`icon-btn ${panel === "ai" ? "active" : ""}`} title="Muse AI" aria-label="Muse AI" onClick={toggleAi}><Sparkles size={16} /></button>
-                <button className={`icon-btn ${state.settings.premium ? "premium-on" : ""}`} title="Aether Premium" aria-label="Aether Premium" onClick={() => setPanel(panel === "premium" ? "none" : "premium")}><Crown size={16} /></button>
+                <button className={`icon-btn ${panel === "ai" || isMusePage ? "active" : ""}`} title="Muse AI" aria-label="Muse AI" onClick={toggleAi}><Sparkles size={16} /></button>
+                <button className={`icon-btn ${state.settings.premium || isPayPage ? "premium-on" : ""}`} title="Aether Pay & Premium" aria-label="Aether Premium" onClick={() => { if (isPayPage) go("aether://newtab"); else { setPanel("none"); go("aether://pay") } }}><Crown size={16} /></button>
                 <button className="icon-btn" title="Settings" aria-label="Settings" onClick={() => setPanel(panel === "settings" ? "none" : "settings")}><Settings size={16} /></button>
                 <button className="icon-btn" title="Command palette" aria-label="Command palette" onClick={() => setPalette(true)}><Command size={16} /></button>
                 {state.settings.verticalTabs && <WindowControls />}
@@ -373,7 +381,7 @@ export default function App() {
               </div>
             )}
 
-            {activeTab.error && !isNewTab && (
+            {activeTab.error && !isInternalPage && (
               <div className="tab-error-banner" role="alert">
                 <AlertTriangle size={14} />
                 <span>Could not load {hostOf(activeTab.url)}: {activeTab.error}</span>
@@ -394,13 +402,32 @@ export default function App() {
                 modeMeta={MODE_META}
               />
             )}
+            {isPayPage && (
+              <Suspense fallback={<div className="aether-page-canvas"><p className="hint">Loading Aether Pay…</p></div>}>
+                <PayPage state={state} invoke={invoke} onBackHome={() => go("aether://newtab")} />
+              </Suspense>
+            )}
+            {isMusePage && (
+              <Suspense fallback={<div className="aether-page-canvas"><p className="hint">Loading Muse AI…</p></div>}>
+                <MuseWorkspace state={state} activeTab={activeTab} invoke={invoke} onBackHome={() => go("aether://newtab")} />
+              </Suspense>
+            )}
+            {isStudioPage && (
+              <Suspense fallback={<div className="aether-page-canvas"><p className="hint">Loading UI Kit Studio…</p></div>}>
+                <div className="aether-page-canvas">
+                  <div className="mx-auto max-w-[920px]">
+                    <UIStudioPanel state={state} invoke={invoke} />
+                  </div>
+                </div>
+              </Suspense>
+            )}
             {state.splitTabId && <div className="split-divider" />}
           </section>
 
           {findOpen && (
             <div ref={findBarRef} className="find-bar">
               <Search size={15} />
-              <input autoFocus value={findText} placeholder="Find in page"
+              <input autoFocus aria-label="Find in page" value={findText} placeholder="Find in page"
                 onChange={(e) => { setFindText(e.target.value); invoke("find", { text: e.target.value }) }}
                 onKeyDown={(e) => { if (e.key === "Enter") invoke("find", { text: findText, findNext: true }); if (e.key === "Escape") { setFindOpen(false); invoke("stop-find") } }} />
               {findText && state.findResult && (
@@ -471,7 +498,7 @@ export default function App() {
           {palette && (
             <motion.div className="overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setPalette(false)}>
               <motion.div className="palette" initial={{ y: -16, scale: .98 }} animate={{ y: 0, scale: 1 }} exit={{ y: -16, scale: .98 }} onClick={(e) => e.stopPropagation()}>
-                <div className="palette-input"><Command size={18} /><input autoFocus value={paletteQuery} onChange={(e) => setPaletteQuery(e.target.value)} placeholder="Type a command or tab…" /></div>
+                <div className="palette-input"><Command size={18} /><input autoFocus aria-label="Search commands and tabs" value={paletteQuery} onChange={(e) => setPaletteQuery(e.target.value)} placeholder="Type a command or tab…" /></div>
                 <div className="palette-list">
                   {commands.slice(0, 12).map((c) => (
                     <button key={c.label} onClick={() => { setPalette(false); setPaletteQuery(""); c.run() }}>

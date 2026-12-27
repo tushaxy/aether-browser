@@ -110,7 +110,7 @@ export function SidePanelContent({
   if (panel === "notes") {
     return (
       <div className="panel-body">
-        <textarea className="notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Private local notes…" />
+        <textarea aria-label="Private local notes" className="notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Private local notes…" />
         <p className="empty">Stored only on this device.</p>
       </div>
     )

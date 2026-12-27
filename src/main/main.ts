@@ -24,6 +24,7 @@ import { spawn, type ChildProcess } from "child_process"
 import {
   isAllowedExternalProtocol,
   isAllowedNavigationUrl,
+  isInternalPageUrl,
   isThirdPartyRequest,
   isValidIpcAction,
   normalizeInput as normalizeInputUrl,
@@ -33,7 +34,7 @@ import {
 } from "./security"
 import { isDangerousDownload } from "./downloads"
 import { parseBookmarksHtml, serializeBookmarksHtml } from "./bookmarks"
-import { isShieldActiveForUrl, isYouTubeAdRequest, parseWireGuardConf, toggleHostException, type WireGuardConfig } from "./network"
+import { isShieldActiveForUrl, isYouTubeAdRequest, isYouTubeJsonNoopRequest, parseWireGuardConf, toggleHostException, type WireGuardConfig } from "./network"
 import { YOUTUBE_SHIELD_SCRIPT } from "./youtube-shield"
 import {
   buildMusePromptMessages,
@@ -120,6 +121,8 @@ interface Settings {
   startupBehavior: "restore" | "newtab" | "homepage"
   premium: boolean
   paymentLink: string
+  upiId?: string
+  merchantName?: string
   restoreSession: boolean
 }
 
@@ -163,6 +166,8 @@ const DEFAULT_SETTINGS: Settings = {
   startupBehavior: "restore",
   premium: false,
   paymentLink: "",
+  upiId: "",
+  merchantName: "Aether",
   restoreSession: true,
 }
 
@@ -547,6 +552,10 @@ async function configureSession(mode: Mode): Promise<Session> {
       }
       if (blocked) {
         if (tab) { tab.blocked += 1; broadcast() }
+        if (!redirect && isYouTubeJsonNoopRequest(details.url)) {
+          callback({ redirectURL: "data:application/json,{}" })
+          return
+        }
         callback(redirect ? { redirectURL: redirect } : { cancel: true })
         return
       }
@@ -723,6 +732,17 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
   wc.on("page-favicon-updated", (_e, favicons) => { tab.favicon = favicons[0] || ""; broadcast() })
   wc.on("did-start-loading", () => { tab.error = undefined; update() })
   wc.on("did-stop-loading", update)
+  wc.on("did-start-navigation", (_e, navUrl, _isInPlace, isMainFrame) => {
+    if (!isMainFrame) return
+    try {
+      const h = new URL(navUrl).hostname.toLowerCase()
+      if (/(^|\.)youtube\.com$/.test(h) || h === "youtu.be") {
+        wc.session.preconnect({ url: "https://i.ytimg.com", numSockets: 4 })
+        wc.session.preconnect({ url: "https://www.youtube.com", numSockets: 4 })
+        wc.session.preconnect({ url: "https://youtubei.googleapis.com", numSockets: 2 })
+      }
+    } catch { /* ignore invalid URL */ }
+  })
   wc.on("did-navigate", (_e, url) => {
     tab.error = undefined
     update()
@@ -775,7 +795,7 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
   })
   wc.setWindowOpenHandler(({ url, disposition, features }) => {
     if (isAllowedExternalProtocol(url)) { void shell.openExternal(url); return { action: "deny" } }
-    if (!isAllowedNavigationUrl(url) || url === "aether://newtab") return { action: "deny" }
+    if (!isAllowedNavigationUrl(url) || isInternalPageUrl(url)) return { action: "deny" }
     // Brave-style popup blocking: ad popups/popunders never open.
     const popupLike = disposition === "new-window" || /width=|height=/.test(features || "")
     const shieldHere = isShieldActiveForUrl(settings.shield, wc.getURL(), settings.shieldExceptions || [])
@@ -831,7 +851,7 @@ async function ensureView(tab: TabState): Promise<WebContentsView> {
     if (handleShortcut(input)) event.preventDefault()
   })
 
-  if (tab.url !== "aether://newtab") {
+  if (!isInternalPageUrl(tab.url)) {
     void wc.loadURL(tab.url).catch(() => undefined)
   }
   return view
@@ -846,7 +866,7 @@ function layoutViews() {
   const h = Math.max(0, height - layout.top - layout.bottom)
   const visibleIds = layout.overlay ? [] : [activeTabId, ...(splitTabId ? [splitTabId] : [])]
   for (const [id, view] of views) {
-    const shouldShow = visibleIds.includes(id) && tabs.find((t) => t.id === id)?.url !== "aether://newtab"
+    const shouldShow = visibleIds.includes(id) && !isInternalPageUrl(tabs.find((t) => t.id === id)?.url || "")
     if (shouldShow) {
       if (!win.contentView.children.includes(view)) win.contentView.addChildView(view)
     } else if (win.contentView.children.includes(view)) {
@@ -914,8 +934,14 @@ async function navigate(tab: TabState, input: string) {
   tab.error = undefined
   tab.blocked = 0
   const view = await ensureView(tab)
-  if (url === "aether://newtab") {
-    tab.title = "New Tab"
+  if (isInternalPageUrl(url)) {
+    const titleMap: Record<string, string> = {
+      "aether://newtab": "New Tab",
+      "aether://pay": "Aether Pay",
+      "aether://muse": "Muse AI",
+      "aether://studio": "UI Studio",
+    }
+    tab.title = titleMap[url] || "Aether"
     layoutViews(); broadcast()
     return
   }
@@ -1886,8 +1912,8 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
       const contexts: Array<{ title: string; url: string; text: string }> = []
       if (cfg.sharePageContext) {
         const targetTabs = payload.compareTabs
-          ? tabs.filter((t) => t.workspaceId === activeWorkspaceId && t.url !== "aether://newtab" && t.mode !== "private" && t.mode !== "tor").slice(0, 4)
-          : (tab && tab.url !== "aether://newtab" ? [tab] : [])
+          ? tabs.filter((t) => t.workspaceId === activeWorkspaceId && !isInternalPageUrl(t.url) && t.mode !== "private" && t.mode !== "tor").slice(0, 4)
+          : (tab && !isInternalPageUrl(tab.url) ? [tab] : [])
         for (const t of targetTabs) {
           const v = views.get(t.id)
           if (v && !v.webContents.isDestroyed()) {
@@ -2229,11 +2255,19 @@ async function handleAction(action: string, payload: any = {}): Promise<unknown>
       broadcast(); return valid
     }
     case "open-checkout": {
-      if (settings.paymentLink) {
+      const upiId = String(settings.upiId || "").trim()
+      const merchant = String(settings.merchantName || "Aether").trim()
+      const amountNum = Number(payload?.amount || (payload?.period === "yearly" ? 1428 : 149))
+      const methodId = String(payload?.methodId || "")
+      if (upiId && (methodId === "upi" || !settings.paymentLink)) {
+        const upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(merchant)}&am=${encodeURIComponent(String(amountNum))}&cu=INR&tn=${encodeURIComponent(`${merchant} Checkout`)}`
+        await shell.openExternal(upiUrl)
+        notice = "UPI payment prompt opened in your UPI app"
+      } else if (settings.paymentLink && /^https?:\/\//i.test(settings.paymentLink)) {
         await shell.openExternal(settings.paymentLink)
         notice = "Checkout opened in your default browser"
       } else {
-        notice = "Payment gateway not connected yet — add your Razorpay/Stripe payment link in Settings → Premium."
+        notice = "Payment gateway not connected yet. Link your UPI ID or Razorpay/Stripe URL on aether://pay."
       }
       broadcast(); return true
     }
@@ -2292,11 +2326,17 @@ async function createWindow() {
     const tab = tabs.find((t) => t.id === activeTabId)
     if (tab) {
       await navigate(tab, process.env.AETHER_SMOKE_URL || "https://example.com")
-      await wait(3500)
-      const pageShot = await views.get(tab.id)!.webContents.capturePage()
+      await wait(isInternalPageUrl(tab.url) ? 1800 : 4000)
+      const targetWc = isInternalPageUrl(tab.url) ? win.webContents : views.get(tab.id)!.webContents
+      const pageShot = await targetWc.capturePage()
       fs.writeFileSync(process.env.AETHER_SMOKE.replace(/\.png$/, "-page.png"), pageShot.toPNG())
-      const shieldFlag = await views.get(tab.id)!.webContents.executeJavaScript("Boolean(window.__aetherShields)").catch(() => false)
-      console.log("AETHER_SMOKE_OK", tab.title, tab.url, JSON.stringify(views.get(tab.id)?.getBounds()), win.contentView.children.length, layout, "SHIELD=" + shieldFlag, "BLOCKED=" + tab.blocked)
+      const shieldFlag = isInternalPageUrl(tab.url)
+        ? true
+        : await targetWc.executeJavaScript("Boolean(window.__aetherShields)").catch(() => false)
+      const ytStats = tab.url.includes("youtube.com/watch")
+        ? await targetWc.executeJavaScript(`(() => { const v = document.querySelector("video"); return v ? { readyState: v.readyState, networkState: v.networkState, currentTime: Number(v.currentTime.toFixed(2)), paused: v.paused, adShowing: Boolean(document.querySelector(".html5-video-player.ad-showing")) } : null })()`).catch(() => null)
+        : null
+      console.log("AETHER_SMOKE_OK", tab.title, tab.url, JSON.stringify(views.get(tab.id)?.getBounds()), win.contentView.children.length, layout, "SHIELD=" + shieldFlag, "BLOCKED=" + tab.blocked, ytStats ? "YT=" + JSON.stringify(ytStats) : "")
     }
     app.quit()
   }
@@ -2309,6 +2349,9 @@ try {
 app.commandLine.appendSwitch("enable-gpu-rasterization")
 app.commandLine.appendSwitch("enable-zero-copy")
 app.commandLine.appendSwitch("ignore-gpu-blocklist")
+app.commandLine.appendSwitch("disable-quic")
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required")
+app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion")
 
 async function detectPwaManifest(tab: TabState, wc: WebContents) {
   if (tab.mode === "tor" || tab.mode === "private") { tab.pwaEligible = undefined; return }

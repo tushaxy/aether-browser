@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { Eye, EyeOff, Globe2, Send, Settings2, Trash2 } from "lucide-react"
+import { Eye, EyeOff, Globe2, Maximize2, Send, Settings2, Trash2 } from "lucide-react"
 import type { BrowserState, MuseProvider, TabState } from "../types"
 import { isMuseConfigured } from "../../main/muse"
 import { ApprovalRequest } from "@/components/uistacks/approval-request"
@@ -101,6 +101,15 @@ export function MusePanel({
           <Badge tone={configured ? "accent" : "neutral"} size="sm">
             {cfg.provider}
           </Badge>
+          <button
+            type="button"
+            className="icon-btn tiny"
+            title="Expand full Muse workspace"
+            aria-label="Open full Muse workspace"
+            onClick={() => invoke("new-tab", { url: "aether://muse" })}
+          >
+            <Maximize2 size={13} />
+          </button>
           <button
             type="button"
             className="icon-btn tiny"
@@ -272,6 +281,7 @@ export function MusePanel({
             onSubmit={(e) => { e.preventDefault(); void sendPrompt(prompt) }}
           >
             <input
+              aria-label="Ask Muse about this page"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder="Ask Muse about this page…"

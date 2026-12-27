@@ -56,7 +56,7 @@ export interface Settings {
   fontSize: number; hardwareAcceleration: boolean; batterySaver: boolean; lowResourceMode: boolean
   doNotTrack: boolean; askDownloadLocation: boolean
   language: string; startupBehavior: "restore" | "newtab" | "homepage"
-  premium: boolean; paymentLink: string
+  premium: boolean; paymentLink: string; upiId?: string; merchantName?: string
   restoreSession: boolean
 }
 export interface BrowserState {

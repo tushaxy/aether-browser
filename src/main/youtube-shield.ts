@@ -1,7 +1,7 @@
-// Shared main-world YouTube ad-pruning and skipper scriptlet.
+// Shared main-world YouTube ad-pruning, zero-stall fetch responder, and skipper.
 // Executed via webFrame.executeJavaScript (preload, before page scripts) and
 // webContents.executeJavaScript (dom-ready fallback) so Trusted Types CSP on
-// youtube.com never blocks injection.
+// youtube.com never blocks injection and SPA navigation never stalls on ad probes.
 export const YOUTUBE_SHIELD_SCRIPT = `(() => {
   if (window.__aetherShields) return;
   const host = (window.location && window.location.hostname) || "";
@@ -25,17 +25,27 @@ export const YOUTUBE_SHIELD_SCRIPT = `(() => {
 
   const hasAdKey = (obj) => {
     if (!obj || typeof obj !== "object") return false;
+    if (Array.isArray(obj)) return obj.some((x) => hasAdKey(x));
     return !!(
       obj.adPlacements ||
       obj.playerAds ||
       obj.adSlots ||
       obj.adBreakParams ||
+      obj.adBreakHeartbeatParams ||
       (obj.playerResponse && (obj.playerResponse.adPlacements || obj.playerResponse.playerAds || obj.playerResponse.adSlots))
     );
   };
 
+  const hasAdHintInText = (text) =>
+    typeof text === "string" &&
+    text.length > 40 &&
+    (text.includes("adPlacements") ||
+      text.includes("playerAds") ||
+      text.includes("adSlots") ||
+      text.includes("adBreakHeartbeatParams"));
+
   const prune = (obj, depth) => {
-    if (!obj || typeof obj !== "object" || depth > 10) return obj;
+    if (!obj || typeof obj !== "object" || depth > 12) return obj;
     if (Array.isArray(obj)) {
       for (let i = 0; i < obj.length; i++) prune(obj[i], depth + 1);
       return obj;
@@ -50,7 +60,7 @@ export const YOUTUBE_SHIELD_SCRIPT = `(() => {
     return obj;
   };
 
-  // 1. Prune initial SSR globals if already present, and trap future assignments
+  // 1. Prune initial SSR globals and trap future assignments
   for (const prop of ["ytInitialPlayerResponse", "ytInitialData"]) {
     try {
       let current = window[prop];
@@ -63,30 +73,83 @@ export const YOUTUBE_SHIELD_SCRIPT = `(() => {
     } catch {}
   }
 
-  // 2. Trap JSON.parse for inline JSON payloads
+  // 2. Trap JSON.parse for inline and SPA JSON payloads
   const origParse = JSON.parse;
   JSON.parse = function (text, reviver) {
     const result = origParse.call(this, text, reviver);
     try {
-      if (hasAdKey(result)) prune(result, 0);
+      if (hasAdHintInText(text) || hasAdKey(result)) prune(result, 0);
     } catch {}
     return result;
   };
 
-  // 3. Trap Response.prototype.json for SPA fetch("/youtubei/v1/player") calls
-  if (typeof Response !== "undefined" && Response.prototype && Response.prototype.json) {
-    const origJson = Response.prototype.json;
-    Response.prototype.json = function () {
-      return origJson.call(this).then((data) => {
-        try {
-          if (hasAdKey(data)) prune(data, 0);
-        } catch {}
-        return data;
-      });
+  // 3. Zero-stall fetch intercept: answer ad_break / stats / midroll immediately with 200 {}
+  // so YouTube's player state machine never enters backoff/retry buffering.
+  const isNoopAdEndpoint = (u) =>
+    typeof u === "string" &&
+    /youtube\\.com\\/(youtubei\\/v1\\/player\\/ad_break|get_midroll_info|api\\/stats\\/ads|ptracking|pagead\\/)/i.test(u);
+
+  const isPlayerJsonEndpoint = (u) =>
+    typeof u === "string" &&
+    /youtube\\.com\\/youtubei\\/v1\\/(player|next)/i.test(u);
+
+  if (typeof window.fetch === "function") {
+    const origFetch = window.fetch;
+    window.fetch = function (input, init) {
+      const reqUrl = typeof input === "string" ? input : (input && input.url) || "";
+      if (isNoopAdEndpoint(reqUrl)) {
+        return Promise.resolve(
+          new Response("{}", {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      const p = origFetch.apply(this, arguments);
+      if (isPlayerJsonEndpoint(reqUrl)) {
+        return p.then((res) => {
+          try {
+            Object.defineProperty(res, "__aetherPlayerRes", { value: true, configurable: true });
+          } catch {}
+          return res;
+        });
+      }
+      return p;
     };
   }
 
-  // 4. DOM safety net: skip / fast-forward / mute-and-restore any ad that slips through
+  // 4. Trap Response.prototype.json AND Response.prototype.text for SPA /youtubei/v1/player calls
+  if (typeof Response !== "undefined" && Response.prototype) {
+    if (Response.prototype.json) {
+      const origJson = Response.prototype.json;
+      Response.prototype.json = function () {
+        return origJson.call(this).then((data) => {
+          try {
+            if (this.__aetherPlayerRes || hasAdKey(data)) prune(data, 0);
+          } catch {}
+          return data;
+        });
+      };
+    }
+    if (Response.prototype.text) {
+      const origText = Response.prototype.text;
+      Response.prototype.text = function () {
+        const isTarget = !!this.__aetherPlayerRes;
+        return origText.call(this).then((raw) => {
+          try {
+            if (isTarget || hasAdHintInText(raw)) {
+              const parsed = origParse.call(JSON, raw);
+              prune(parsed, 0);
+              return JSON.stringify(parsed);
+            }
+          } catch {}
+          return raw;
+        });
+      };
+    }
+  }
+
+  // 5. DOM safety net: skip / fast-forward / mute-and-restore ONLY when .ad-showing is active
   let adWasActive = false;
   let savedMuted = false;
 

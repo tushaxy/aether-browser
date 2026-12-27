@@ -23,11 +23,18 @@ export interface TabState {
   lastActiveAt: number
 }
 
+const INTERNAL_TITLES: Record<string, string> = {
+  "aether://newtab": "New Tab",
+  "aether://pay": "Aether Pay",
+  "aether://muse": "Muse AI",
+  "aether://studio": "UI Studio",
+}
+
 export function makeTab(url: string, mode: Mode, workspaceId: string): TabState {
   return {
     id: randomUUID(),
     url,
-    title: url === "aether://newtab" ? "New Tab" : url,
+    title: INTERNAL_TITLES[url] || url,
     favicon: "",
     loading: false,
     canBack: false,

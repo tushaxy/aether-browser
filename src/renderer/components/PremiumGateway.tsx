@@ -93,6 +93,8 @@ export function PremiumGateway({
 
   const premium = state.settings.premium
   const paymentLink = (state.settings.paymentLink || "").trim()
+  const upiId = (state.settings.upiId || "").trim()
+  const gatewayConnected = Boolean(paymentLink || upiId)
   const blockedTotal = state.tabs.reduce((sum, t) => sum + (t.blocked || 0), 0)
 
   const tabs: { value: GatewayTab; label: string }[] = [
@@ -104,8 +106,8 @@ export function PremiumGateway({
 
   const handleSubscribe = async (planId: string, period: "monthly" | "yearly", methodId: string) => {
     setGatewayMsg("")
-    if (!paymentLink) {
-      setGatewayMsg("No payment gateway URL is configured yet. Add your Razorpay or Stripe link in Settings → Premium.")
+    if (!gatewayConnected) {
+      setGatewayMsg("No UPI ID or payment gateway URL is connected yet. Open Aether Pay to link your UPI.")
       throw new Error("Payment link not configured")
     }
     await invoke("open-checkout", { planId, period, methodId })
@@ -156,15 +158,25 @@ export function PremiumGateway({
         </button>
       </div>
 
+      <button
+        type="button"
+        onClick={() => invoke("new-tab", { url: "aether://pay" })}
+        className="w-full rounded-full bg-[var(--hop-ink)] px-4 py-2 text-[12.5px] font-medium text-[var(--hop-on-ink)] hover:opacity-90"
+      >
+        Open Full Payment & UPI Page (aether://pay)
+      </button>
+
       <StatusPill
-        tone={premium ? "success" : paymentLink ? "working" : "neutral"}
-        label={premium ? "License verified" : paymentLink ? "Gateway connected" : "Gateway setup required"}
+        tone={premium ? "success" : gatewayConnected ? "working" : "neutral"}
+        label={premium ? "License verified" : gatewayConnected ? "Gateway connected" : "Gateway setup required"}
         detail={
           premium
             ? "Aether Premium unlocked on this device"
-            : paymentLink
-              ? "Opens external Razorpay / Stripe checkout"
-              : "Add payment link in Settings → Premium"
+            : upiId
+              ? `UPI linked: ${upiId}`
+              : paymentLink
+                ? "Opens external Razorpay / Stripe checkout"
+                : "Link UPI or URL on aether://pay"
         }
       />
 
@@ -173,7 +185,7 @@ export function PremiumGateway({
       <TabSwap index={tabIndex}>
         {tab === "upgrade" && (
           <div className="flex flex-col gap-3">
-            {!paymentLink && !premium && (
+            {!gatewayConnected && !premium && (
               <AlertBanner
                 variant="warning"
                 title="Payment link not connected"

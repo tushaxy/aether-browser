@@ -105,11 +105,13 @@ export function NewTabPage({ state, activeTab, omnibox, setOmnibox, go, invoke, 
           </label>
           <form className="shortcut-form" onSubmit={addShortcut}>
             <input
+              aria-label="Shortcut label"
               value={shortcutName}
               onChange={(e) => setShortcutName(e.target.value)}
               placeholder="Shortcut label (e.g. Docs)"
             />
             <input
+              aria-label="Shortcut URL"
               value={shortcutUrl}
               onChange={(e) => setShortcutUrl(e.target.value)}
               placeholder="https://example.com"
@@ -130,6 +132,7 @@ export function NewTabPage({ state, activeTab, omnibox, setOmnibox, go, invoke, 
         <form className="hero-search" onSubmit={(e) => { e.preventDefault(); go(omnibox) }}>
           <Search size={19} />
           <input
+            aria-label="Search the web or enter address"
             value={omnibox}
             onChange={(e) => setOmnibox(e.target.value)}
             placeholder="Search the web, enter a site, or paste a .onion address"
@@ -234,6 +237,18 @@ export function NewTabPage({ state, activeTab, omnibox, setOmnibox, go, invoke, 
           <span><Lock size={15} /> HTTPS upgrade {state.settings.httpsUpgrade ? "on" : "off"}</span>
           <span><MoonStar size={15} /> Theme {state.settings.theme}</span>
           <span><Zap size={15} /> {state.tabs.filter((t) => t.hibernated).length} suspended</span>
+        </div>
+
+        <div className="uikit-surface mt-5 flex flex-row flex-wrap items-center justify-center gap-2">
+          <button type="button" onClick={() => go("aether://pay")} className="rounded-full border border-[var(--border)] bg-surface px-4 py-1.5 text-[12.5px] font-medium hover:bg-subtle">
+            Open Aether Pay & UPI
+          </button>
+          <button type="button" onClick={() => go("aether://muse")} className="rounded-full border border-[var(--border)] bg-surface px-4 py-1.5 text-[12.5px] font-medium hover:bg-subtle">
+            Open Muse AI Workspace
+          </button>
+          <button type="button" onClick={() => go("aether://studio")} className="rounded-full border border-[var(--border)] bg-surface px-4 py-1.5 text-[12.5px] font-medium hover:bg-subtle">
+            UI Kit Studio
+          </button>
         </div>
       </motion.div>
     </div>
